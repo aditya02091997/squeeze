@@ -9,3 +9,4 @@ pub mod ffargs;
 pub mod estimate;
 pub mod runner;
 pub mod intake;
+pub mod plan;
