@@ -2,16 +2,16 @@
   import type { FileItem } from "$lib/api";
   import type { ItemProgress } from "$lib/store.svelte";
   import { formatBytes, formatDims, formatDuration, formatEta } from "$lib/format";
+  import { rise } from "$lib/motion";
 
   let {
     file,
     progress = null,
     onremove = null,
   }: { file: FileItem; progress?: ItemProgress | null; onremove?: (() => void) | null } = $props();
-
 </script>
 
-<div class="row">
+<div class="row" in:rise>
   {#if file.thumb}
     <img class="thumb" src={file.thumb} alt="" />
   {:else}
@@ -40,7 +40,9 @@
     {/if}
   </div>
   {#if onremove}
-    <button type="button" class="remove" aria-label={`Remove ${file.name}`} onclick={onremove}>×</button>
+    <button type="button" class="remove" aria-label={`Remove ${file.name}`} onclick={onremove}>
+      <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" /></svg>
+    </button>
   {/if}
 </div>
 
@@ -48,51 +50,54 @@
   .row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 8px 0;
+    gap: 12px;
+    padding: 10px 0;
   }
   .row + :global(.row) {
-    border-top: 1px solid var(--line);
+    box-shadow: inset 0 1px 0 var(--rule);
   }
   .thumb {
     width: 64px;
     height: 40px;
-    border-radius: 6px;
+    border-radius: 9px;
     object-fit: cover;
     flex: none;
-    background: var(--line);
+    background: var(--cap-sunk);
+    box-shadow: 0 0 0 0.5px var(--edge), 0 2px 6px -2px var(--shadow-far);
   }
   .body {
     flex: 1;
     min-width: 0;
   }
   .name {
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .meta {
+    margin-top: 1px;
     font-size: 11px;
-    color: var(--muted);
+    color: var(--sec);
   }
   .status {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     font-size: 11px;
-    margin-top: 3px;
+    margin-top: 5px;
   }
   .status progress {
     flex: 1;
-    height: 4px;
   }
   .muted {
-    color: var(--muted);
+    color: var(--sec);
   }
   .ok {
     color: var(--ok);
+    font-weight: 500;
   }
   .bad {
     color: var(--bad);
@@ -102,17 +107,27 @@
   }
   .remove {
     flex: none;
+    display: grid;
+    place-items: center;
     width: 24px;
     height: 24px;
+    margin-right: 4px;
+    padding: 0;
     border: none;
-    border-radius: 12px;
+    border-radius: 999px;
     background: transparent;
-    color: var(--muted);
-    font-size: 16px;
-    line-height: 1;
+    color: var(--sec);
     cursor: pointer;
+    transition: background-color 160ms ease;
   }
   .remove:hover {
-    background: var(--line);
+    background: var(--cap-sunk);
+    color: var(--text);
+  }
+  .remove path {
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    fill: none;
   }
 </style>

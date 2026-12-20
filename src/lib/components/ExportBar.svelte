@@ -23,12 +23,12 @@
 <div class="bar">
   {#if phase === "exporting"}
     <div class="overall num">
-      <progress max="1" value={overall}></progress>
+      <progress max="1" value={overall} aria-label="Overall progress"></progress>
       <span>{Math.round(overall * 100)}%</span>
     </div>
   {/if}
   {#if error}
-    <p class="error" role="alert">{error}</p>
+    <p class="note bad glass" role="alert">{error}</p>
   {/if}
   <div class="actions">
     <label class="switch">
@@ -36,9 +36,9 @@
       <span>Background</span>
     </label>
     {#if phase === "exporting"}
-      <button type="button" onclick={oncancel}>Cancel</button>
+      <button type="button" class="pill glass" onclick={oncancel}>Cancel</button>
     {:else}
-      <button type="button" class="primary" disabled={!canExport} onclick={onexport}>Export</button>
+      <button type="button" class="pill primary" disabled={!canExport} onclick={onexport}>Export</button>
     {/if}
   </div>
 </div>
@@ -47,25 +47,24 @@
   .bar {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
   }
   .overall {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     font-size: 12px;
+    font-weight: 500;
   }
   .overall progress {
     flex: 1;
+    height: 6px;
   }
   .overall span {
-    width: 3.5em;
+    width: 3.2em;
     text-align: right;
   }
-  .error {
-    margin: 0;
-    font-size: 12px;
-    color: var(--bad);
+  .bar .note {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -75,25 +74,47 @@
     align-items: center;
     justify-content: space-between;
   }
+  .actions .pill {
+    min-width: 112px;
+  }
   .switch {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     font-size: 13px;
+    cursor: pointer;
   }
-  button {
-    min-width: 96px;
-    padding: 6px 14px;
-    font-size: 13px;
+  /* Native checkbox restyled as a glass switch; it stays a real input with role="switch". */
+  .switch input {
+    -webkit-appearance: none;
+    appearance: none;
+    position: relative;
+    flex: none;
+    width: 34px;
+    height: 20px;
+    margin: 0;
+    border-radius: 999px;
+    background: var(--track);
+    box-shadow: inset 0 1px 2px var(--shadow-near);
+    cursor: pointer;
+    transition: background-color var(--dur) ease;
   }
-  .primary {
+  .switch input::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: #fff;
+    box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.25);
+    transition: transform var(--dur) var(--spring);
+  }
+  .switch input:checked {
     background: var(--accent);
-    color: white;
-    border: none;
-    border-radius: 6px;
-    font-weight: 600;
   }
-  .primary:disabled {
-    opacity: 0.5;
+  .switch input:checked::before {
+    transform: translateX(14px);
   }
 </style>

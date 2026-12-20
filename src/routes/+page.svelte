@@ -12,6 +12,7 @@
   import PresetSelect from "$lib/components/PresetSelect.svelte";
   import CodecToggle from "$lib/components/CodecToggle.svelte";
   import ExportBar from "$lib/components/ExportBar.svelte";
+  import { rise } from "$lib/motion";
 
   const VIDEO_EXTS = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
   const DEBOUNCE_MS = 300;
@@ -220,27 +221,29 @@
   }
 </script>
 
-<main>
+<main class={{ busy: store.phase === "exporting" }}>
   <header data-tauri-drag-region>Squeeze</header>
 
   {#if initError}
-    <p class="error" role="alert">{initError}</p>
+    <p class="note bad glass" role="alert">{initError}</p>
   {/if}
 
   {#each store.rejected as r, i (i)}
-    <p class="rejected">
+    <p class="note warn glass rejected" in:rise>
       <span>{r.name} — {r.reason}</span>
-      <button type="button" aria-label="Dismiss" onclick={() => store.dismissRejected(i)}>×</button>
+      <button type="button" class="dismiss" aria-label="Dismiss" onclick={() => store.dismissRejected(i)}>
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" /></svg>
+      </button>
     </p>
   {/each}
 
   {#if store.phase === "drop"}
-    <section class="drop">
+    <section class="drop" in:rise>
       <DropZone {dragOver} onchoose={chooseFiles} />
-      {#if adding}<p class="muted">Reading videos…</p>{/if}
+      {#if adding}<p class="reading">Reading videos…</p>{/if}
     </section>
   {:else}
-    <section class="files">
+    <section class="files glass" in:rise>
       {#each store.files as f (f.id)}
         <FileRow
           file={f}
@@ -256,19 +259,21 @@
     {/if}
 
     {#if store.phase === "done"}
-      <section class="done">
+      <section class="done" in:rise>
         <p class="summary num">{store.doneText}</p>
-        {#if store.exportError}<p class="error">{store.exportError}</p>{/if}
+        {#if store.exportError}<p class="note bad glass">{store.exportError}</p>{/if}
         <div class="row">
-          <button type="button" onclick={reveal} disabled={!store.revealPath}>Reveal</button>
-          <button type="button" class="primary" onclick={startOver}>Start over</button>
+          <button type="button" class="pill glass" onclick={reveal} disabled={!store.revealPath}>Reveal</button>
+          <button type="button" class="pill primary" onclick={startOver}>Start over</button>
         </div>
       </section>
     {:else}
-      <section class="controls">
-        <ModeSwitch mode={store.mode} onchange={setMode} disabled={store.phase === "exporting"} />
-        <PresetSelect {store} disabled={store.phase === "exporting"} />
-        <CodecToggle codec={store.codec} onchange={setCodec} disabled={store.phase === "exporting"} />
+      <section class="controls" in:rise={{ delay: 40 }}>
+        <div class="settings">
+          <ModeSwitch mode={store.mode} onchange={setMode} disabled={store.phase === "exporting"} />
+          <PresetSelect {store} disabled={store.phase === "exporting"} />
+          <CodecToggle codec={store.codec} onchange={setCodec} disabled={store.phase === "exporting"} />
+        </div>
         <ExportBar
           phase={store.phase}
           background={store.background}
@@ -285,46 +290,6 @@
 </main>
 
 <style>
-  :global(:root) {
-    --bg: #f5f5f7;
-    --surface: #ffffff;
-    --text: #1d1d1f;
-    --muted: #6e6e73;
-    --line: #d9d9de;
-    --accent: #0a84ff;
-    --accent-soft: rgba(10, 132, 255, 0.08);
-    --ok: #248a3d;
-    --warn: #b25000;
-    --bad: #d70015;
-    color-scheme: light dark;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    font-size: 14px;
-    color: var(--text);
-    background: var(--bg);
-  }
-  @media (prefers-color-scheme: dark) {
-    :global(:root) {
-      --bg: #1e1e20;
-      --surface: #3a3a3c;
-      --text: #f5f5f7;
-      --muted: #98989d;
-      --line: #3a3a3e;
-      --accent-soft: rgba(10, 132, 255, 0.15);
-      --ok: #30d158;
-      --warn: #ffb340;
-      --bad: #ff6961;
-    }
-  }
-  :global(body) {
-    margin: 0;
-    background: var(--bg);
-    -webkit-user-select: none;
-    user-select: none;
-  }
-  :global(.num) {
-    font-variant-numeric: tabular-nums;
-  }
-
   main {
     box-sizing: border-box;
     height: 100vh;
@@ -335,40 +300,62 @@
   }
   header {
     flex: none;
-    height: 28px;
-    line-height: 28px;
+    height: 30px;
+    margin: 0 -16px -4px;
+    line-height: 30px;
     text-align: center;
     font-size: 13px;
     font-weight: 600;
-    color: var(--muted);
+    color: var(--sec);
   }
   .drop {
     flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    justify-content: center;
+    gap: 10px;
+  }
+  .reading {
+    margin: 0;
+    font-size: 12px;
+    color: var(--sec);
+    text-align: center;
   }
   .files {
-    flex: 1;
-    min-height: 0;
+    flex: 1 1 auto;
+    min-height: 64px;
     overflow-y: auto;
+    border-radius: 18px;
+    padding: 2px 6px 2px 12px;
+    overscroll-behavior: contain;
   }
   .controls {
     flex: none;
     display: flex;
     flex-direction: column;
+    gap: 14px;
+  }
+  .settings {
+    display: flex;
+    flex-direction: column;
     gap: 10px;
+    transition: opacity var(--dur) ease;
+  }
+  .busy .settings {
+    opacity: 0.55;
   }
   .done {
     flex: none;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 14px;
+    padding-top: 4px;
   }
   .summary {
     margin: 0;
-    font-size: 15px;
+    font-size: 20px;
     font-weight: 600;
+    letter-spacing: -0.01em;
     text-align: center;
   }
   .row {
@@ -376,53 +363,44 @@
     gap: 8px;
     justify-content: flex-end;
   }
-  .row button {
-    min-width: 96px;
-    padding: 6px 14px;
-    font-size: 13px;
-  }
-  .primary {
-    background: var(--accent);
-    color: white;
-    border: none;
-    border-radius: 6px;
-    font-weight: 600;
-  }
-  .error {
-    margin: 0;
-    font-size: 12px;
-    color: var(--bad);
-  }
-  .muted {
-    color: var(--muted);
-    font-size: 12px;
-    text-align: center;
-  }
   .notice {
     margin: 0;
     font-size: 12px;
-    color: var(--muted);
+    color: var(--sec);
     text-align: center;
   }
   .rejected {
-    margin: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    font-size: 12px;
-    color: var(--warn);
+    flex: none;
   }
   .rejected span {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .rejected button {
+  .dismiss {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
     border: none;
-    background: none;
-    color: var(--muted);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--sec);
     cursor: pointer;
-    font-size: 14px;
+  }
+  .dismiss:hover {
+    background: var(--cap-sunk);
+  }
+  .dismiss path {
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    fill: none;
   }
 </style>
