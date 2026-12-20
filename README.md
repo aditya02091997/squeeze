@@ -6,9 +6,9 @@ Drop videos, pick a resolution or target size, export MP4.
 ## Dev setup
 
 - Rust (stable, via rustup) and Node 20+.
-- FFmpeg on the dev machine: `brew install ffmpeg` (the app finds Homebrew/PATH ffmpeg when no sidecar is bundled; `SQUEEZE_FFMPEG_DIR` overrides).
+- FFmpeg on the dev machine: `brew install ffmpeg`. Dev builds look for it via `SQUEEZE_FFMPEG_DIR`, then PATH, then Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`); they never use the sidecars.
 - `npm install`
-- `scripts/dev-sidecars.sh` (symlinks Homebrew ffmpeg/ffprobe into `src-tauri/binaries/`; `externalBin` makes even `tauri dev` require them). Development only: release bundles need `scripts/fetch-ffmpeg.sh`.
+- `scripts/dev-sidecars.sh` (symlinks Homebrew ffmpeg/ffprobe into `src-tauri/binaries/`; `externalBin` makes even `tauri dev` require them to exist). Development only: release bundles need `scripts/fetch-ffmpeg.sh`. It refuses to replace a real (non-symlink) file there.
 - `npm run tauri dev`
 
 ## Tests
@@ -35,7 +35,9 @@ cargo run --release -p engine --example gate
    The script verifies the checksum, that the binary is a Mach-O for this arch, and that it links only system libraries, then writes `src-tauri/binaries/ffmpeg-<triple>` and `ffprobe-<triple>` (gitignored).
 2. `npm run tauri build -- --bundles app,dmg`
 
-At runtime the app looks for the sidecars next to its executable, then `SQUEEZE_FFMPEG_DIR`, then PATH/Homebrew. Set `SQUEEZE_TIMING=1` to print startup timing to stderr.
+The `.dmg` runs only on the architecture of the Mac that built it (the fetch script rejects universal binaries). A universal build, which the PRD asks for, is future work. Windows builds are untested.
+
+At runtime a release build looks for the sidecars next to its executable, then `SQUEEZE_FFMPEG_DIR`, then PATH, then Homebrew. Dev builds skip the executable-dir lookup (see Dev setup). Set `SQUEEZE_TIMING=1` to print startup timing to stderr.
 
 ### Unsigned builds
 
