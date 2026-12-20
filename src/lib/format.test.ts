@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatDuration, formatEta, optionLabel } from "./format";
+import { formatBytes, formatDims, formatDuration, formatEta, optionLabel } from "./format";
 
 describe("formatBytes", () => {
   it("rounds MB to whole numbers", () => expect(formatBytes(19_278_497)).toBe("19 MB"));
@@ -19,4 +19,9 @@ describe("durations", () => {
 describe("optionLabel", () => {
   it("approx", () => expect(optionLabel("1080p", 19e6, true)).toBe("1080p · ~19 MB"));
   it("exact", () => expect(optionLabel("20 MB", 40e6, false)).toBe("20 MB · 40 MB"));
+});
+
+describe("formatDims", () => {
+  // Probe already reports display (post-rotation) dimensions: a portrait clip is 2160×3840.
+  it("shows width×height as given", () => expect(formatDims(2160, 3840)).toBe("2160×3840"));
 });

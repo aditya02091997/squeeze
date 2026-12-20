@@ -24,7 +24,8 @@ pub struct QueueItem {
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ItemEvent {
     Progress { id: String, fraction: f64, eta_s: Option<f64> },
-    Done { id: String, bytes: u64 },
+    /// `output` is the path actually written (after collision renaming).
+    Done { id: String, bytes: u64, output: String },
     Failed { id: String, reason: String },
     Cancelled { id: String },
 }
@@ -159,7 +160,7 @@ pub fn run_queue(
                         sum.done += 1;
                         sum.in_bytes += item.info.size_bytes;
                         sum.out_bytes += bytes;
-                        ItemEvent::Done { id: item.id, bytes }
+                        ItemEvent::Done { id: item.id, bytes, output: item.job.output.to_string_lossy().into_owned() }
                     }
                     Err(EncodeError::Cancelled) => ItemEvent::Cancelled { id: item.id },
                     Err(EncodeError::Failed(reason)) => {
@@ -238,6 +239,11 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&e).unwrap(),
             r#"{"kind":"progress","id":"a","fraction":0.5,"etaS":3.0}"#
+        );
+        let d = ItemEvent::Done { id: "a".into(), bytes: 7, output: "/o/a_720p.mp4".into() };
+        assert_eq!(
+            serde_json::to_string(&d).unwrap(),
+            r#"{"kind":"done","id":"a","bytes":7,"output":"/o/a_720p.mp4"}"#
         );
         let s = serde_json::to_value(summary(1, 2, 3, 0)).unwrap();
         assert_eq!(s["inBytes"], 2);

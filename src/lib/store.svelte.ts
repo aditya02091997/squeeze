@@ -23,6 +23,8 @@ export interface ItemProgress {
   fraction: number;
   etaS: number | null;
   bytes?: number;
+  /** The path actually written (done items only). */
+  output?: string;
   reason?: string;
 }
 
@@ -51,8 +53,12 @@ export class AppStore {
   items = $state<Record<string, ItemProgress>>({});
   doneText = $state("");
   exportError = $state("");
-  /** What the user picked in the export dialog, for "Reveal". */
+  /** What the user picked in the export dialog; Reveal falls back to it. */
   dest = $state<string | null>(null);
+  /** One-line feedback shown in configure, e.g. after a cancel that kept some files. */
+  notice = $state("");
+  /** True from the Export click until the export starts or is abandoned (dialog open, etc.). */
+  starting = $state(false);
 
   phase: Phase = $derived(
     this.stage === "exporting" ? "exporting" : this.stage === "done" ? "done" : this.files.length ? "configure" : "drop",
@@ -68,6 +74,15 @@ export class AppStore {
       sum += it.status === "running" || it.status === "queued" ? it.fraction : 1;
     }
     return sum / ids.length;
+  });
+
+  /** Reveal the first file that was actually written, in list order; else the chosen destination. */
+  revealPath = $derived.by(() => {
+    for (const f of this.files) {
+      const out = this.items[f.id]?.output;
+      if (out) return out;
+    }
+    return this.dest;
   });
 
   constructor(private storage: PrefStorage) {}
@@ -114,6 +129,7 @@ export class AppStore {
     this.doneText = "";
     this.exportError = "";
     this.dest = null;
+    this.notice = "";
     this.stage = "idle";
     this.filesChanged();
   }
@@ -176,6 +192,7 @@ export class AppStore {
     this.items = items;
     this.exportError = "";
     this.doneText = "";
+    this.notice = "";
     this.stage = "exporting";
   }
 
@@ -188,7 +205,7 @@ export class AppStore {
         next = { status: "running", fraction: e.fraction, etaS: e.etaS };
         break;
       case "done":
-        next = { status: "done", fraction: 1, etaS: null, bytes: e.bytes };
+        next = { status: "done", fraction: 1, etaS: null, bytes: e.bytes, output: e.output };
         break;
       case "failed":
         next = { ...prev, status: "failed", etaS: null, reason: e.reason };
@@ -204,10 +221,22 @@ export class AppStore {
     if (d.summary.cancelled) {
       this.items = {};
       this.stage = "idle";
+      this.notice = d.summary.done > 0 ? `Cancelled · ${d.text} saved` : "";
       return;
     }
     this.doneText = d.text;
     this.stage = "done";
+  }
+
+  /** Guards Export against double clicks; false if a start is already in flight or running. */
+  claimStart(): boolean {
+    if (this.starting || this.stage !== "idle") return false;
+    this.starting = true;
+    return true;
+  }
+
+  releaseStart(): void {
+    this.starting = false;
   }
 
   /** The export command was rejected before starting. */

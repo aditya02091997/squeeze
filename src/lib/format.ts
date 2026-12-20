@@ -44,3 +44,8 @@ export function targetLabel(mb: number, totalBytes: number, count: number): stri
   const per = `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
   return count > 1 ? `${per} · ≤ ${formatBytes(totalBytes)} total` : per;
 }
+
+/** "2160×3840". Probe reports display dimensions (rotation already applied), so no swapping. */
+export function formatDims(width: number, height: number): string {
+  return `${width}×${height}`;
+}

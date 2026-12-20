@@ -126,7 +126,7 @@ describe("AppStore", () => {
     s.applyItemEvent({ kind: "progress", id: "1", fraction: 0.6, etaS: 10 });
     s.applyItemEvent({ kind: "progress", id: "1", fraction: 0.1, etaS: 50 });
     expect(s.items["1"].fraction).toBe(0.1);
-    s.applyItemEvent({ kind: "done", id: "1", bytes: 5e6 });
+    s.applyItemEvent({ kind: "done", id: "1", bytes: 5e6, output: "/o/1.mp4" });
     s.applyItemEvent({ kind: "failed", id: "2", reason: "boom" });
     expect(s.overallFraction).toBe(1);
     s.finish({ summary: { done: 1, failed: [["2", "boom"]], inBytes: 1, outBytes: 1, cancelled: false }, text: "1 video" });
@@ -140,5 +140,39 @@ describe("AppStore", () => {
     s.startExport();
     s.finish({ summary: { done: 0, failed: [], inBytes: 0, outBytes: 0, cancelled: true }, text: "" });
     expect(s.phase).toBe("configure");
+  });
+
+  it("reveal_targets_first_real_output_else_dest", () => {
+    const s = new AppStore(memStorage());
+    s.addFiles([file("1"), file("2")], []);
+    s.dest = "/out";
+    s.startExport();
+    expect(s.revealPath).toBe("/out");
+    s.applyItemEvent({ kind: "failed", id: "1", reason: "boom" });
+    s.applyItemEvent({ kind: "done", id: "2", bytes: 5, output: "/out/2_720p (2).mp4" });
+    expect(s.revealPath).toBe("/out/2_720p (2).mp4");
+  });
+
+  it("cancel_with_finished_files_shows_notice", () => {
+    const s = new AppStore(memStorage());
+    s.addFiles([file("1"), file("2")], []);
+    s.startExport();
+    s.finish({ summary: { done: 1, failed: [], inBytes: 100e6, outBytes: 5e6, cancelled: true }, text: "1 video · 100 MB → 5 MB" });
+    expect(s.phase).toBe("configure");
+    expect(s.notice).toBe("Cancelled · 1 video · 100 MB → 5 MB saved");
+    s.startExport();
+    expect(s.notice).toBe("");
+  });
+
+  it("export_start_is_claimed_once", () => {
+    const s = new AppStore(memStorage());
+    s.addFiles([file("1")], []);
+    expect(s.claimStart()).toBe(true);
+    expect(s.claimStart()).toBe(false);
+    s.releaseStart();
+    expect(s.claimStart()).toBe(true);
+    s.startExport();
+    s.releaseStart();
+    expect(s.claimStart()).toBe(false); // exporting
   });
 });

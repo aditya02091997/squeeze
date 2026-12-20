@@ -29,7 +29,7 @@
     const mb = store.effectiveTargetMb;
     return mb === null ? null : { mode: "targetMb", value: mb };
   });
-  const canExport = $derived(!initError && !adding && !!store.options && choice !== null);
+  const canExport = $derived(!initError && !adding && !store.starting && !!store.options && choice !== null);
 
   onMount(() => {
     const unlisteners: (() => void)[] = [];
@@ -163,8 +163,17 @@
 
   async function doExport() {
     const c = choice;
-    if (!c) return;
+    if (!c || !store.claimStart()) return;
+    try {
+      await runExport(c);
+    } finally {
+      store.releaseStart();
+    }
+  }
+
+  async function runExport(c: Choice) {
     store.exportError = "";
+    store.notice = "";
     let dest: Dest;
     try {
       if (exportTarget(store.files.length) === "file") {
@@ -196,9 +205,10 @@
   }
 
   async function reveal() {
-    if (!store.dest) return;
+    const path = store.revealPath;
+    if (!path) return;
     try {
-      await revealItemInDir(store.dest);
+      await revealItemInDir(path);
     } catch (e) {
       store.exportError = String(e);
     }
@@ -242,6 +252,7 @@
 
     {#if store.phase === "configure"}
       <DropZone compact {dragOver} onchoose={chooseFiles} />
+      {#if store.notice}<p class="notice num">{store.notice}</p>{/if}
     {/if}
 
     {#if store.phase === "done"}
@@ -249,7 +260,7 @@
         <p class="summary num">{store.doneText}</p>
         {#if store.exportError}<p class="error">{store.exportError}</p>{/if}
         <div class="row">
-          <button type="button" onclick={reveal} disabled={!store.dest}>Reveal</button>
+          <button type="button" onclick={reveal} disabled={!store.revealPath}>Reveal</button>
           <button type="button" class="primary" onclick={startOver}>Start over</button>
         </div>
       </section>
@@ -385,6 +396,12 @@
   .muted {
     color: var(--muted);
     font-size: 12px;
+    text-align: center;
+  }
+  .notice {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted);
     text-align: center;
   }
   .rejected {

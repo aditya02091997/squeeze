@@ -95,7 +95,10 @@ fn runs_all_items_and_reports_sizes() {
     let events = events.into_inner().unwrap();
     for id in ["a", "b"] {
         let done = events.iter().find_map(|e| match e {
-            ItemEvent::Done { id: i, bytes } if i == id => Some(*bytes),
+            ItemEvent::Done { id: i, bytes, output } if i == id => {
+                assert_eq!(std::fs::metadata(output).unwrap().len(), *bytes, "Done.output is the real file");
+                Some(*bytes)
+            }
             _ => None,
         });
         let path = out.join(format!("{id}_240p.mp4"));

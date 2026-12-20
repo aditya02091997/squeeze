@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { FileItem } from "$lib/api";
   import type { ItemProgress } from "$lib/store.svelte";
-  import { formatBytes, formatDuration, formatEta } from "$lib/format";
+  import { formatBytes, formatDims, formatDuration, formatEta } from "$lib/format";
 
   let {
     file,
@@ -9,12 +9,6 @@
     onremove = null,
   }: { file: FileItem; progress?: ItemProgress | null; onremove?: (() => void) | null } = $props();
 
-  // Display the oriented size (portrait phone clips report rotation 90/270).
-  const dims = $derived(
-    Math.abs(file.info.rotation) % 180 === 90
-      ? `${file.info.height}×${file.info.width}`
-      : `${file.info.width}×${file.info.height}`,
-  );
 </script>
 
 <div class="row">
@@ -26,7 +20,7 @@
   <div class="body">
     <div class="name" title={file.path}>{file.name}</div>
     <div class="meta num">
-      {formatDuration(file.info.durationS)} · {dims} · {formatBytes(file.sizeBytes)}
+      {formatDuration(file.info.durationS)} · {formatDims(file.info.width, file.info.height)} · {formatBytes(file.sizeBytes)}
     </div>
     {#if progress}
       <div class="status num">
