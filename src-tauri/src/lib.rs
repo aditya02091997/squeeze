@@ -36,15 +36,21 @@ fn apply_glass(window: &tauri::WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Homebrew/PATH ffmpeg for now; the bundled sidecar comes later.
-    let tools = engine::runner::Tools::discover(None);
+    let started = std::time::Instant::now();
+    // Tauri puts sidecars next to the main executable (target-triple suffix stripped); in dev
+    // that dir has no ffmpeg, so discovery falls through to SQUEEZE_FFMPEG_DIR / PATH / Homebrew.
+    let sidecar_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let tools = engine::runner::Tools::discover(sidecar_dir.as_deref());
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .manage(AppState::new(tools))
-        .setup(|app| {
+        .setup(move |app| {
+            if std::env::var_os("SQUEEZE_TIMING").is_some() {
+                eprintln!("squeeze: setup reached {} ms after run()", started.elapsed().as_millis());
+            }
             if let Some(window) = app.get_webview_window("main") {
                 apply_glass(&window);
             }
