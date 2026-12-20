@@ -197,7 +197,12 @@ pub fn fmt_bytes(b: u64) -> String {
 }
 
 /// The done notification body, e.g. "3 videos · 2.1 GB → 58 MB · 1 failed".
+/// When nothing finished and something failed: "Export failed · 2 videos failed".
 pub fn summary_text(s: &QueueSummary) -> String {
+    if s.done == 0 && !s.failed.is_empty() {
+        let n = s.failed.len();
+        return format!("Export failed · {n} {} failed", if n == 1 { "video" } else { "videos" });
+    }
     let noun = if s.done == 1 { "video" } else { "videos" };
     let mut t = format!("{} {noun} · {} → {}", s.done, fmt_bytes(s.in_bytes), fmt_bytes(s.out_bytes));
     if !s.failed.is_empty() {
@@ -231,6 +236,12 @@ mod tests {
         assert_eq!(summary_text(&summary(1, 12_400_000, 900_000, 0)), "1 video · 12 MB → 0.9 MB");
         // Unit seams: rounding decides the unit.
         assert_eq!(summary_text(&summary(1, 999_600_000, 999_950, 0)), "1 video · 1.0 GB → 1 MB");
+    }
+
+    #[test]
+    fn summary_text_when_every_video_failed() {
+        assert_eq!(summary_text(&summary(0, 0, 0, 2)), "Export failed · 2 videos failed");
+        assert_eq!(summary_text(&summary(0, 0, 0, 1)), "Export failed · 1 video failed");
     }
 
     #[test]
