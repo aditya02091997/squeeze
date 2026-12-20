@@ -2,7 +2,7 @@ use crate::state::{
     encoder_cache_key, os_version, read_encoder_cache, write_encoder_cache, AppState, Detected, FileItem,
 };
 use base64::Engine as _;
-use engine::estimate::{instant_for_res, refined_bytes, target_bytes};
+use engine::estimate::{instant_for_res, refined_bytes};
 use engine::ffargs::EncoderKind;
 use engine::intake::{expand_paths, Rejected};
 use engine::naming::{output_name, unique_path_avoiding};
@@ -359,7 +359,10 @@ pub fn suggested_name(state: State<'_, AppState>, choice: Choice, codec: Codec) 
 
 fn total_estimate(st: &AppState, files: &[FileItem], choice: Choice, codec: Codec, enc: EncoderKind) -> u64 {
     match choice {
-        Choice::TargetMb(mb) => target_bytes(mb) * files.len() as u64,
+        Choice::TargetMb(mb) => {
+            let infos: Vec<VideoInfo> = files.iter().map(|f| f.info.clone()).collect();
+            engine_target_option(&infos, mb, codec).total_bytes
+        }
         Choice::Resolution(res) => {
             let cache = st.refine_cache.lock().unwrap();
             files

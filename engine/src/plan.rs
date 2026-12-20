@@ -69,11 +69,25 @@ pub fn resolution_options(files: &[VideoInfo], codec: Codec, enc: EncoderKind) -
         .collect()
 }
 
+/// The size a file is actually planned at for a target: the target, or the
+/// source's own size (decimal MB) when that is smaller, so a target-size export
+/// never makes a file bigger. An unknown (0) source size leaves the target as is.
+pub fn effective_target_mb(f: &VideoInfo, target_mb: f64) -> f64 {
+    let src_mb = f.size_bytes as f64 / 1_000_000.0;
+    if f.size_bytes > 0 && src_mb < target_mb { src_mb } else { target_mb }
+}
+
 pub fn target_option(files: &[VideoInfo], mb: f64, codec: Codec) -> TargetOption {
-    let plans: Vec<_> = files.iter().map(|f| plan_target(&source(f), mb, codec)).collect();
+    // A file already under the target can't be made "watchable" by raising the
+    // target, so only files capped by the target itself count toward the warning.
+    let plans: Vec<_> = files
+        .iter()
+        .filter(|f| effective_target_mb(f, mb) == mb)
+        .map(|f| plan_target(&source(f), mb, codec))
+        .collect();
     TargetOption {
         mb,
-        total_bytes: files.len() as u64 * target_bytes(mb),
+        total_bytes: files.iter().map(|f| target_bytes(effective_target_mb(f, mb))).sum(),
         blurry: plans.iter().any(|p| p.below_floor),
         min_watchable_mb: plans.iter().filter(|p| p.below_floor).filter_map(|p| p.min_watchable_mb).max(),
     }
@@ -101,7 +115,7 @@ pub fn plan_job(
             }
         }
         Choice::TargetMb(mb) => {
-            let p = plan_target(&source(info), mb, codec);
+            let p = plan_target(&source(info), effective_target_mb(info, mb), codec);
             let name = output_name(src, &choice, codec);
             PlannedJob {
                 output: unique_path_avoiding(&out_dir.join(name), taken),
@@ -147,11 +161,45 @@ pub fn free_bytes(_dir: &Path) -> Option<u64> {
 mod tests {
     use super::*;
 
+    // Sources are large (10 GB) unless a test says otherwise, so targets never exceed them.
     fn vi(w: u32, h: u32, dur: f64, audio: bool) -> VideoInfo {
+        vs(w, h, dur, audio, 10_000_000_000)
+    }
+
+    fn vs(w: u32, h: u32, dur: f64, audio: bool, size_bytes: u64) -> VideoInfo {
         VideoInfo {
-            width: w, height: h, rotation: 0, fps: 30.0, duration_s: dur, size_bytes: 1_000_000,
+            width: w, height: h, rotation: 0, fps: 30.0, duration_s: dur, size_bytes,
             has_audio: audio, hdr: false, video_codec: "h264".into(), creation_time: None,
         }
+    }
+
+    #[test]
+    fn target_above_source_size_never_inflates() {
+        // 3 MB, 10 s source with a 100 MB target: plan as if the target were 3 MB.
+        // 3 MB * 8000 / 10 s = 2400 kbps total (>= 1000, so 128 kbps audio);
+        // video = 2400 * 0.98 - 128 = 2224 kbps.
+        let small = vs(1920, 1080, 10.0, true, 3_000_000);
+        let job = plan_job(&small, Path::new("/in/clip.mov"), Choice::TargetMb(100.0),
+            Codec::H264, Path::new("/o"), &[]);
+        match job.rate {
+            RateControl::Bitrate { video_kbps } => assert!((video_kbps - 2224.0).abs() < 1e-6, "got {video_kbps}"),
+            _ => panic!("expected bitrate"),
+        }
+        assert_eq!(job.audio_kbps, 128);
+        // The name still reflects the user's chosen target.
+        assert_eq!(job.output, Path::new("/o/clip_100MB.mp4"));
+
+        // Totals: the small file counts at its own size, the big one at the target.
+        let files = [small, vi(1920, 1080, 60.0, true)];
+        assert_eq!(target_option(&files, 20.0, Codec::H264).total_bytes, 3_000_000 + 20_000_000);
+        // A source exactly at the target is unchanged by the cap.
+        let exact = [vs(1920, 1080, 60.0, true, 20_000_000)];
+        assert_eq!(target_option(&exact, 20.0, Codec::H264).total_bytes, 20_000_000);
+        // A tiny long source under the target isn't flagged blurry: a bigger
+        // target couldn't help it (1 MB over 1 h would be below the floor).
+        let tiny = [vs(1920, 1080, 3600.0, true, 1_000_000)];
+        let t = target_option(&tiny, 10.0, Codec::H264);
+        assert_eq!((t.blurry, t.min_watchable_mb, t.total_bytes), (false, None, 1_000_000));
     }
 
     #[test]
