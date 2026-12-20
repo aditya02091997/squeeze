@@ -2,8 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Kilobits per MB as the PRD's formula uses it (MiB × 8192).
-const KBIT_PER_MB: f64 = 8192.0;
+/// Kilobits per MB. Decimal MB (as Finder and Explorer's size column show them), so a
+/// "20 MB" export never reads as over 20 MB. The PRD's 8192 would overshoot by ~5%.
+pub const KBIT_PER_MB: f64 = 8000.0;
 const CONTAINER_OVERHEAD: f64 = 0.02;
 /// Below this total bitrate the audio drops from 128 to 96 kbps.
 const TIGHT_TOTAL_KBPS: f64 = 1000.0;
@@ -186,15 +187,15 @@ mod tests {
 
     #[test]
     fn video_bitrate_subtracts_audio_and_two_percent_overhead() {
-        // 20 MB over 60 s = 2730.67 kbps total; 98% = 2676.05; minus 128 audio.
+        // 20 MB over 60 s = 2666.67 kbps total; 98% = 2613.33; minus 128 audio.
         let kbps = video_kbps_for_target(20.0, 60.0, 128);
-        assert!((kbps - 2548.05).abs() < 0.1, "got {kbps}");
+        assert!((kbps - 2485.33).abs() < 0.1, "got {kbps}");
     }
 
     #[test]
     fn audio_drops_to_96_when_budget_is_tight() {
         assert_eq!(audio_kbps_for_target(100.0, 60.0), 128); // ~13.6 Mbps
-        assert_eq!(audio_kbps_for_target(5.0, 60.0), 96); // ~683 kbps
+        assert_eq!(audio_kbps_for_target(5.0, 60.0), 96); // ~667 kbps
     }
 
     #[test]
@@ -222,20 +223,21 @@ mod tests {
 
     #[test]
     fn target_mode_picks_highest_resolution_above_floor() {
-        // 4K 30 fps 60 s, 100 MB H.264: video ~13.4 Mbps.
-        // bpp 2160p = 13.4e6/(3840*2160*30) = 0.054 >= 0.04 -> 2160p
+        // 4K 30 fps 60 s, 100 MB H.264: video ~12.9 Mbps.
+        // bpp 2160p = 12.9e6/(3840*2160*30) = 0.052 >= 0.04 -> 2160p
         let p = plan_target(&src(3840, 2160), 100.0, Codec::H264);
         assert_eq!(p.res, Res::P2160);
         assert!(!p.below_floor);
-        // 20 MB: video ~2.55 Mbps. 1080p bpp = 0.041 -> 1080p
-        let p = plan_target(&src(3840, 2160), 20.0, Codec::H264);
+        // 25 MB: video ~3.14 Mbps. 1440p bpp = 0.028 < 0.04; 1080p bpp = 0.050 -> 1080p
+        let p = plan_target(&src(3840, 2160), 25.0, Codec::H264);
         assert_eq!(p.res, Res::P1080);
+        // 20 MB: video ~2.49 Mbps. 1080p bpp = 0.03995, just under -> 720p
+        assert_eq!(plan_target(&src(3840, 2160), 20.0, Codec::H264).res, Res::P720);
     }
 
     #[test]
     fn hevc_floor_allows_higher_resolution_than_h264() {
-        // 20 MB HEVC: 1440p bpp = 2.55e6/(2560*1440*30) = 0.023 < 0.025; 1080p 0.041 -> 1080p
-        // 30 MB: video ~3.9 Mbps. H.264 1440p 0.035 < 0.04 -> 1080p; HEVC 0.035 >= 0.025 -> 1440p
+        // 30 MB: video ~3.79 Mbps. H.264 1440p 0.034 < 0.04 -> 1080p; HEVC 0.034 >= 0.025 -> 1440p
         assert_eq!(plan_target(&src(3840, 2160), 30.0, Codec::H264).res, Res::P1080);
         assert_eq!(plan_target(&src(3840, 2160), 30.0, Codec::Hevc).res, Res::P1440);
     }
@@ -247,7 +249,7 @@ mod tests {
         assert_eq!(p.res, Res::P480);
         assert!(p.below_floor);
         // Min size: 480p bpp 0.04 -> 854*480*30*0.04 = 491.9 kbps video + 96 audio,
-        // /0.98, *60/8192 -> ~4.38 MB; suggested size is rounded up to whole MB.
+        // /0.98, *60/8000 -> ~4.5 MB; suggested size is rounded up to whole MB.
         assert_eq!(p.min_watchable_mb, Some(5));
     }
 
