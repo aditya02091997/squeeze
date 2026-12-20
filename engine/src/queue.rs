@@ -1,0 +1,231 @@
+//! The export queue: hardware and software workers pull from one shared queue, with
+//! hardware-to-software fallback, cancel, background mode and a batch summary.
+
+use crate::ffargs::{build_args, Caps, EncodeJob, EncoderKind};
+use crate::plan::PlannedJob;
+use crate::probe::VideoInfo;
+use crate::runner::{run_ffmpeg, CancelToken, EncodeError, Tools};
+use crate::sizing::Codec;
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub struct QueueItem {
+    pub id: String,
+    pub input: PathBuf,
+    pub info: VideoInfo,
+    pub job: PlannedJob,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ItemEvent {
+    Progress { id: String, fraction: f64, eta_s: Option<f64> },
+    Done { id: String, bytes: u64 },
+    Failed { id: String, reason: String },
+    Cancelled { id: String },
+}
+
+#[derive(Debug, Clone)]
+pub struct QueueConfig {
+    pub codec: Codec,
+    /// Working encoders found at startup.
+    pub encoders: Vec<(EncoderKind, Codec)>,
+    pub caps: Caps,
+    pub hw_slots: usize,
+    pub sw_slots: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueSummary {
+    /// Items that finished.
+    pub done: usize,
+    /// `(id, reason)` for each failed item.
+    pub failed: Vec<(String, String)>,
+    /// Source bytes of the finished items.
+    pub in_bytes: u64,
+    /// Output bytes of the finished items.
+    pub out_bytes: u64,
+    pub cancelled: bool,
+}
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+const BACKGROUND_POLL: Duration = Duration::from_millis(100);
+
+fn background_threads() -> u32 {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) as u32;
+    (cores / 2).max(1)
+}
+
+fn encode(
+    tools: &Tools,
+    item: &QueueItem,
+    cfg: &QueueConfig,
+    encoder: EncoderKind,
+    control: &CancelToken,
+    on_event: &(impl Fn(ItemEvent) + Send + Sync),
+) -> Result<(), EncodeError> {
+    let job = &item.job;
+    let threads = (encoder == EncoderKind::Software && control.low_priority()).then(background_threads);
+    let args = build_args(&EncodeJob {
+        input: &item.input,
+        output: &job.output,
+        info: &item.info,
+        codec: cfg.codec,
+        encoder,
+        rate: job.rate,
+        width: job.width,
+        height: job.height,
+        // 0 means a silent source: `None` maps to `-an`.
+        audio_kbps: (job.audio_kbps > 0).then_some(job.audio_kbps),
+        threads,
+        range: None,
+        caps: cfg.caps,
+    });
+    let mut last: Option<Instant> = None;
+    run_ffmpeg(tools, &args, item.info.duration_s, control, |p| {
+        if last.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) {
+            last = Some(Instant::now());
+            on_event(ItemEvent::Progress { id: item.id.clone(), fraction: p.fraction(), eta_s: p.eta_s() });
+        }
+    })
+}
+
+/// Runs every item, emitting events as they happen, and returns the batch summary.
+pub fn run_queue(
+    tools: &Tools,
+    items: Vec<QueueItem>,
+    cfg: &QueueConfig,
+    control: &CancelToken,
+    on_event: impl Fn(ItemEvent) + Send + Sync,
+) -> QueueSummary {
+    let queue = Mutex::new(VecDeque::from(items));
+    let summary = Mutex::new(QueueSummary::default());
+
+    let hardware = cfg
+        .encoders
+        .iter()
+        .find(|(e, c)| e.is_hardware() && *c == cfg.codec)
+        .map(|(e, _)| *e);
+    let mut workers: Vec<EncoderKind> = Vec::new();
+    if let Some(hw) = hardware {
+        workers.extend(std::iter::repeat_n(hw, cfg.hw_slots));
+    }
+    workers.extend(std::iter::repeat_n(EncoderKind::Software, cfg.sw_slots));
+    if workers.is_empty() {
+        workers.push(EncoderKind::Software);
+    }
+
+    let (queue, summary, on_event) = (&queue, &summary, &on_event);
+    std::thread::scope(|s| {
+        for (index, encoder) in workers.into_iter().enumerate() {
+            s.spawn(move || loop {
+                if control.is_cancelled() {
+                    break;
+                }
+                // Background mode: only the first worker takes new jobs.
+                if index > 0 && control.low_priority() {
+                    if queue.lock().unwrap().is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(BACKGROUND_POLL);
+                    continue;
+                }
+                let Some(item) = queue.lock().unwrap().pop_front() else { break };
+
+                let mut result = encode(tools, &item, cfg, encoder, control, on_event);
+                if encoder.is_hardware() && matches!(result, Err(EncodeError::Failed(_))) && !control.is_cancelled() {
+                    result = encode(tools, &item, cfg, EncoderKind::Software, control, on_event);
+                }
+
+                let event = match result {
+                    Ok(()) => {
+                        let bytes = std::fs::metadata(&item.job.output).map(|m| m.len()).unwrap_or(0);
+                        let mut sum = summary.lock().unwrap();
+                        sum.done += 1;
+                        sum.in_bytes += item.info.size_bytes;
+                        sum.out_bytes += bytes;
+                        ItemEvent::Done { id: item.id, bytes }
+                    }
+                    Err(EncodeError::Cancelled) => ItemEvent::Cancelled { id: item.id },
+                    Err(EncodeError::Failed(reason)) => {
+                        summary.lock().unwrap().failed.push((item.id.clone(), reason.clone()));
+                        ItemEvent::Failed { id: item.id, reason }
+                    }
+                };
+                on_event(event);
+            });
+        }
+    });
+
+    // Anything still queued never started.
+    for item in queue.lock().unwrap().drain(..) {
+        on_event(ItemEvent::Cancelled { id: item.id });
+    }
+    let mut summary = summary.lock().unwrap().clone();
+    summary.cancelled = control.is_cancelled();
+    summary
+}
+
+fn fmt_bytes(b: u64) -> String {
+    let b = b as f64;
+    if b >= 1e9 {
+        format!("{:.1} GB", b / 1e9)
+    } else if b >= 1e6 {
+        format!("{} MB", (b / 1e6).round())
+    } else {
+        format!("{:.1} MB", b / 1e6)
+    }
+}
+
+/// The done notification body, e.g. "3 videos · 2.1 GB → 58 MB · 1 failed".
+pub fn summary_text(s: &QueueSummary) -> String {
+    let noun = if s.done == 1 { "video" } else { "videos" };
+    let mut t = format!("{} {noun} · {} → {}", s.done, fmt_bytes(s.in_bytes), fmt_bytes(s.out_bytes));
+    if !s.failed.is_empty() {
+        t.push_str(&format!(" · {} failed", s.failed.len()));
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(done: usize, in_bytes: u64, out_bytes: u64, failed: usize) -> QueueSummary {
+        QueueSummary {
+            done,
+            failed: (0..failed).map(|i| (format!("f{i}"), "Invalid data".to_string())).collect(),
+            in_bytes,
+            out_bytes,
+            cancelled: false,
+        }
+    }
+
+    #[test]
+    fn summary_text_formats_sizes() {
+        assert_eq!(summary_text(&summary(3, 2_100_000_000, 58_000_000, 0)), "3 videos · 2.1 GB → 58 MB");
+        assert_eq!(summary_text(&summary(1, 690_000_000, 19_000_000, 0)), "1 video · 690 MB → 19 MB");
+        assert_eq!(
+            summary_text(&summary(2, 1_400_000_000, 40_000_000, 1)),
+            "2 videos · 1.4 GB → 40 MB · 1 failed"
+        );
+        assert_eq!(summary_text(&summary(1, 12_400_000, 900_000, 0)), "1 video · 12 MB → 0.9 MB");
+    }
+
+    #[test]
+    fn item_events_serialize_camel_case_with_kind() {
+        let e = ItemEvent::Progress { id: "a".into(), fraction: 0.5, eta_s: Some(3.0) };
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"kind":"progress","id":"a","fraction":0.5,"etaS":3.0}"#
+        );
+        let s = serde_json::to_value(summary(1, 2, 3, 0)).unwrap();
+        assert_eq!(s["inBytes"], 2);
+        assert_eq!(s["outBytes"], 3);
+    }
+}
