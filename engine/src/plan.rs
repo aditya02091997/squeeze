@@ -164,10 +164,14 @@ mod tests {
             vec![Res::Original, Res::P2160, Res::P1440, Res::P1080, Res::P720, Res::P480]
         );
         let o1080 = opts.iter().find(|o| o.res == Res::P1080).unwrap();
-        let e = EncoderKind::Software;
-        let expect = instant_for_res(3840, 2160, 30.0, 60.0, Res::P1080, Codec::H264, e, 128)
-            + instant_for_res(1280, 720, 30.0, 60.0, Res::Original, Codec::H264, e, 128);
-        assert_eq!(o1080.total_bytes, expect);
+        // Software H.264 bpp 0.032, 30 fps, 60 s, audio 128 kbps, +2% overhead.
+        // 4K file at 1080p: 0.032*1920*1080*30*60/8 = 14_929_920; audio 960_000;
+        //   (14_929_920 + 960_000) * 1.02 = 16_207_718.4
+        // 720p file stays Original: 0.032*1280*720*30*60/8 = 6_635_520; + 960_000;
+        //   7_595_520 * 1.02 = 7_747_430.4
+        // Total 23_955_148 (+-1 for float truncation).
+        let expect: u64 = 23_955_148;
+        assert!(o1080.total_bytes.abs_diff(expect) <= 1, "got {}", o1080.total_bytes);
     }
 
     #[test]
@@ -210,9 +214,18 @@ mod tests {
         let files = [vi(1920, 1080, 60.0, true), vi(1920, 1080, 3600.0, true)];
         let t = target_option(&files, 10.0, Codec::H264);
         assert!(t.blurry);
-        let min = plan_target(&source(&files[1]), 10.0, Codec::H264).min_watchable_mb;
-        assert!(min.unwrap() > 10);
-        assert_eq!(t.min_watchable_mb, min);
+        // 1080p30 H.264 at 10 MB over 1 h is below the floor even at 480p.
+        // 480p dims = 854x480 (426.67 rounded to even 854) = 409_920 px.
+        // min video kbps = 0.04*409_920*30/1000 = 491.904; +96 audio = 587.904;
+        // /0.98 = 599.902; * 3600 s / 8000 = 269.96 -> ceil 270 MB.
+        assert_eq!(t.min_watchable_mb, Some(270));
+        // Two blurry files: the larger requirement wins (1800 s -> 134.98 -> 135 MB).
+        let both = [vi(1920, 1080, 1800.0, true), vi(1920, 1080, 3600.0, true)];
+        assert_eq!(target_option(&both, 10.0, Codec::H264).min_watchable_mb, Some(270));
+        let both = [vi(1920, 1080, 3600.0, true), vi(1920, 1080, 1800.0, true)];
+        assert_eq!(target_option(&both, 10.0, Codec::H264).min_watchable_mb, Some(270));
+        let short = [vi(1920, 1080, 1800.0, true)];
+        assert_eq!(target_option(&short, 10.0, Codec::H264).min_watchable_mb, Some(135));
         let job = plan_job(&files[1], Path::new("/in/long.mp4"), Choice::TargetMb(10.0),
             Codec::H264, Path::new("/nonexistent_out"), &[]);
         assert_eq!(job.output, Path::new("/nonexistent_out/long_10MB.mp4"));
@@ -230,6 +243,12 @@ mod tests {
         let j = plan_job(&files[0], Path::new("/in/s.mp4"), Choice::Resolution(Res::P720),
             Codec::H264, Path::new("/o"), &[]);
         assert_eq!(j.audio_kbps, 0);
+        let t = plan_job(&files[0], Path::new("/in/s.mp4"), Choice::TargetMb(10.0),
+            Codec::H264, Path::new("/o"), &[]);
+        match t.rate {
+            RateControl::Bitrate { video_kbps } => assert!(video_kbps.is_finite() && video_kbps > 0.0),
+            _ => panic!("expected bitrate"),
+        }
     }
 
     #[test]
