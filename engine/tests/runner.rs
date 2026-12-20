@@ -124,3 +124,30 @@ fn thumbnail_is_a_jpeg() {
     let jpg = runner::thumbnail(&tools(), &clip, 6.0).unwrap();
     assert_eq!(&jpg[..2], &[0xFF, 0xD8]);
 }
+
+#[test]
+fn refined_estimate_is_within_15_percent_of_full_encode() {
+    use engine::estimate::refined_bytes;
+    let t = tools();
+    let d = tmpdir("refine");
+    // 40 s of varied motion so the 5 samples have something to average.
+    let clip = d.join("var.mp4");
+    assert!(Command::new(&t.ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30,noise=alls=10:allf=t",
+               "-f", "lavfi", "-i", "sine", "-t", "40", "-shortest", "-c:v", "libx264", "-preset", "ultrafast",
+               "-crf", "15", "-c:a", "aac"])
+        .arg(&clip).status().unwrap().success());
+    let info = runner::probe(&t, &clip).unwrap();
+    let est = refined_bytes(&t, &clip, &info, 854, 480, Codec::H264, EncoderKind::Software,
+                            Caps::default(), 128, &CancelToken::new()).unwrap();
+    let out = d.join("full.mp4");
+    let job = EncodeJob {
+        input: &clip, output: &out, info: &info, codec: Codec::H264, encoder: EncoderKind::Software,
+        rate: RateControl::Quality, width: 854, height: 480, audio_kbps: Some(128),
+        threads: None, range: None, caps: Caps::default(),
+    };
+    runner::run_ffmpeg(&t, &build_args(&job), info.duration_s, &CancelToken::new(), |_| {}).unwrap();
+    let actual = std::fs::metadata(&out).unwrap().len() as f64;
+    let err = (est as f64 - actual) / actual;
+    assert!(err.abs() < 0.15, "estimate {est} vs actual {actual} ({:.1}%)", err * 100.0);
+}
