@@ -156,10 +156,18 @@ export class AppStore {
     return { bytes: inst?.totalBytes ?? 0, refined: false };
   }
 
+  /** The target option shown for the current target selection (preset or custom). */
+  get selectedTarget(): TargetOption | null {
+    if (this.targetMb === "custom") return this.customTarget;
+    const mb = this.targetMb;
+    return this.options?.targets.find((t) => t.mb === mb) ?? null;
+  }
+
   /** The MB value in effect in target mode, or null if the custom field is empty/invalid. */
   get effectiveTargetMb(): number | null {
     if (this.targetMb !== "custom") return this.targetMb;
-    return this.customMb !== null && this.customMb > 0 ? this.customMb : null;
+    const v = this.customMb;
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
   }
 
   startExport(): void {
