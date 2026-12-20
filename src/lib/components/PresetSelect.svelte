@@ -156,6 +156,13 @@
     {#if store.options}
       <span class="size num">{readout}</span>
       <span class="sub num">{readoutSub}</span>
+    {:else if store.optionsError}
+      <span class="size num pending">Can't estimate sizes</span>
+      <span class="sub">{store.optionsError}</span>
+    {:else if store.initError}
+      <span class="size num pending">Can't estimate sizes</span>
+    {:else if !store.ready}
+      <span class="size num pending">Getting ready…</span>
     {:else}
       <span class="size num pending">Estimating…</span>
     {/if}

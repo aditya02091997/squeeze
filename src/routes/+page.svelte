@@ -6,6 +6,7 @@
   import { LazyStore } from "@tauri-apps/plugin-store";
   import { api, events, type Choice, type Codec, type Dest } from "$lib/api";
   import { AppStore, exportTarget, type Mode } from "$lib/store.svelte";
+  import { syncOptions } from "$lib/sync.svelte";
   import DropZone from "$lib/components/DropZone.svelte";
   import FileRow from "$lib/components/FileRow.svelte";
   import ModeSwitch from "$lib/components/ModeSwitch.svelte";
@@ -20,7 +21,6 @@
   const prefs = new LazyStore("prefs.json");
   const store = new AppStore({ get: (k) => prefs.get(k), set: (k, v) => prefs.set(k, v) });
 
-  let initError = $state("");
   let dragOver = $state(false);
   let adding = $state(false);
 
@@ -30,14 +30,19 @@
     const mb = store.effectiveTargetMb;
     return mb === null ? null : { mode: "targetMb", value: mb };
   });
-  const canExport = $derived(!initError && !adding && !store.starting && !!store.options && choice !== null);
+  const canExport = $derived(!store.initError && !adding && !store.starting && !!store.options && choice !== null);
 
   onMount(() => {
     const unlisteners: (() => void)[] = [];
     let disposed = false;
 
     store.loadPrefs().catch(() => {});
-    api.init().catch((e) => (initError = String(e)));
+    // Instant options for the current files and codec, once the backend is initialized.
+    const stopOptions = syncOptions(store, api.options);
+    api
+      .init()
+      .then(() => store.markReady())
+      .catch((e) => (store.initError = String(e)));
 
     Promise.all([
       events.onItem((e) => store.applyItemEvent(e)),
@@ -63,33 +68,15 @@
 
     return () => {
       disposed = true;
+      stopOptions();
       unlisteners.forEach((f) => f());
-    };
-  });
-
-  // Instant options for the current files and codec.
-  $effect(() => {
-    const key = filesKey;
-    const codec = store.codec;
-    if (!key) return;
-    let stale = false;
-    api
-      .options(codec)
-      .then((o) => {
-        if (!stale) store.setOptions(o);
-      })
-      .catch((e) => {
-        if (!stale) store.exportError = String(e);
-      });
-    return () => {
-      stale = true;
     };
   });
 
   // Refined estimate for the selected resolution (debounced). Results arrive as `estimate-refined`.
   $effect(() => {
-    const { mode, res, codec, options, stage } = store;
-    if (mode !== "resolution" || !res || !options || stage !== "idle") return;
+    const { ready, mode, res, codec, options, stage } = store;
+    if (!ready || mode !== "resolution" || !res || !options || stage !== "idle") return;
     const t = setTimeout(() => {
       store.requestRefine(res, codec);
       api.refine(res, codec).catch(() => {});
@@ -225,8 +212,8 @@
   <header data-tauri-drag-region>Squeeze</header>
 
   {#snippet notes()}
-    {#if initError}
-      <p class="note bad glass" role="alert">{initError}</p>
+    {#if store.initError}
+      <p class="note bad glass" role="alert">{store.initError}</p>
     {/if}
     {#each store.rejected as r, i (i)}
       <p class="note warn glass rejected" in:rise>

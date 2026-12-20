@@ -44,7 +44,13 @@ export class AppStore {
   customTarget = $state<TargetOption | null>(null);
   background = $state(false);
 
+  /** True once the backend's `init` has resolved; options aren't asked for before then. */
+  ready = $state(false);
+  /** The backend couldn't start (e.g. FFmpeg missing). */
+  initError = $state("");
   options = $state<Options | null>(null);
+  /** Why the size estimates couldn't be fetched; shown by the readout, not the Export row. */
+  optionsError = $state("");
   /** Refined totals keyed "res|codec", for the current file set only. */
   refined = $state<Record<string, number>>({});
   /** The refine request whose result we are waiting for. */
@@ -86,6 +92,10 @@ export class AppStore {
   });
 
   constructor(private storage: PrefStorage) {}
+
+  markReady(): void {
+    this.ready = true;
+  }
 
   async loadPrefs(): Promise<void> {
     const mode = await this.storage.get("mode");
@@ -138,12 +148,14 @@ export class AppStore {
     this.refined = {};
     this.pending = null;
     this.customTarget = null;
+    this.optionsError = "";
     if (!this.files.length) this.options = null;
   }
 
   /** New instant options for the current files and codec; picks a default preset if needed. */
   setOptions(options: Options): void {
     this.options = options;
+    this.optionsError = "";
     const avail = options.resolutions.map((r) => r.res);
     if (!this.res || !avail.includes(this.res)) {
       this.res = avail.includes("P1080") ? "P1080" : (avail.find((r) => r !== "Original") ?? avail[0] ?? null);
