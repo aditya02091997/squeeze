@@ -8,6 +8,7 @@ Drop videos, pick a resolution or target size, export MP4.
 - Rust (stable, via rustup) and Node 20+.
 - FFmpeg on the dev machine: `brew install ffmpeg` (the app finds Homebrew/PATH ffmpeg when no sidecar is bundled; `SQUEEZE_FFMPEG_DIR` overrides).
 - `npm install`
+- `scripts/dev-sidecars.sh` (symlinks Homebrew ffmpeg/ffprobe into `src-tauri/binaries/`; `externalBin` makes even `tauri dev` require them). Development only: release bundles need `scripts/fetch-ffmpeg.sh`.
 - `npm run tauri dev`
 
 ## Tests
@@ -30,6 +31,7 @@ cargo run --release -p engine --example gate
    ```
    FFMPEG_URL=... FFPROBE_URL=... FFMPEG_SHA256=... FFPROBE_SHA256=... scripts/fetch-ffmpeg.sh
    ```
+   The script is macOS-only and rejects universal binaries. On Windows, place the sidecars manually as `ffmpeg-x86_64-pc-windows-msvc.exe` and `ffprobe-x86_64-pc-windows-msvc.exe`.
    The script verifies the checksum, that the binary is a Mach-O for this arch, and that it links only system libraries, then writes `src-tauri/binaries/ffmpeg-<triple>` and `ffprobe-<triple>` (gitignored).
 2. `npm run tauri build -- --bundles app,dmg`
 

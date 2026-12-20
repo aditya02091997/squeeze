@@ -37,9 +37,13 @@ fn apply_glass(window: &tauri::WebviewWindow) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let started = std::time::Instant::now();
-    // Tauri puts sidecars next to the main executable (target-triple suffix stripped); in dev
-    // that dir has no ffmpeg, so discovery falls through to SQUEEZE_FFMPEG_DIR / PATH / Homebrew.
+    // Release bundles: Tauri puts sidecars next to the main executable (triple suffix stripped).
+    // Debug builds skip this: tauri-build copies possibly stale sidecars into target/debug, so dev
+    // uses SQUEEZE_FFMPEG_DIR / PATH / Homebrew instead.
+    #[cfg(not(debug_assertions))]
     let sidecar_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    #[cfg(debug_assertions)]
+    let sidecar_dir: Option<std::path::PathBuf> = None;
     let tools = engine::runner::Tools::discover(sidecar_dir.as_deref());
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
