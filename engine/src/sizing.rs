@@ -63,6 +63,14 @@ impl Res {
     }
 }
 
+/// What the user picked: a resolution preset or a per-file size target in MB.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", content = "value", rename_all = "camelCase")]
+pub enum Choice {
+    Resolution(Res),
+    TargetMb(f64),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Source {
     pub width: u32,
