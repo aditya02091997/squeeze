@@ -68,10 +68,22 @@ fn instant_file_bytes(info: &VideoInfo, res: Res, codec: Codec, enc: EncoderKind
         audio_for(info))
 }
 
-/// Single-file export: the path the user picked in the save dialog, made
-/// `.mp4` if it has no extension, and never an existing file.
+/// Single-file export: the path the user picked in the save dialog, always
+/// ending in `.mp4` (output is MP4 only), and never an existing file. A typed
+/// video extension (`.mov`, `.mkv`, ...) is replaced; any other suffix
+/// (`my.final`) is kept as part of the name and `.mp4` is appended.
 pub fn single_file_output(picked: &Path) -> PathBuf {
-    let p = if picked.extension().is_none() { picked.with_extension("mp4") } else { picked.to_path_buf() };
+    let ext = picked.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    let p = match ext.as_deref() {
+        Some("mp4") => picked.to_path_buf(),
+        Some(_) if engine::probe::is_supported_path(picked) => picked.with_extension("mp4"),
+        Some(_) => {
+            let mut s = picked.as_os_str().to_os_string();
+            s.push(".mp4");
+            PathBuf::from(s)
+        }
+        None => picked.with_extension("mp4"),
+    };
     unique_path_avoiding(&p, &[])
 }
 
@@ -478,6 +490,23 @@ mod tests {
         assert_eq!(single_file_output(&dir.join("clip")), dir.join("clip.mp4"));
         std::fs::write(&want, b"x").unwrap();
         assert_eq!(single_file_output(&want), dir.join("clip_720p (2).mp4"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn single_file_output_is_always_mp4() {
+        let dir = std::env::temp_dir().join(format!("squeeze-single-ext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A typed non-mp4 extension is replaced (the output is MP4 only).
+        assert_eq!(single_file_output(&dir.join("clip.mov")), dir.join("clip.mp4"));
+        assert_eq!(single_file_output(&dir.join("clip.mkv")), dir.join("clip.mp4"));
+        // An unknown "extension" is part of the name: .mp4 is appended, not substituted.
+        assert_eq!(single_file_output(&dir.join("my.final")), dir.join("my.final.mp4"));
+        // Any-case .mp4 is kept as typed.
+        assert_eq!(single_file_output(&dir.join("CLIP.MP4")), dir.join("CLIP.MP4"));
+        // The corrected name still never overwrites.
+        std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
+        assert_eq!(single_file_output(&dir.join("clip.mov")), dir.join("clip (2).mp4"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
