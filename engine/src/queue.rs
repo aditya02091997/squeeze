@@ -181,7 +181,7 @@ pub fn run_queue(
     summary
 }
 
-fn fmt_bytes(b: u64) -> String {
+pub fn fmt_bytes(b: u64) -> String {
     // Round to each unit's display precision before choosing it, so 999.6 MB reads
     // "1.0 GB" rather than "1000 MB", and 0.99995 MB reads "1 MB" rather than "1.0 MB".
     let mb = b as f64 / 1e6;

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "squeeze",
+  "productName": "Squeeze",
   "version": "0.1.0",
   "identifier": "com.squeeze.app",
   "build": {
@@ -10,11 +10,20 @@
     "frontendDist": "../build"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
-        "title": "squeeze",
-        "width": 800,
-        "height": 600
+        "label": "main",
+        "title": "Squeeze",
+        "width": 440,
+        "height": 560,
+        "minWidth": 440,
+        "maxWidth": 440,
+        "minHeight": 420,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "transparent": true,
+        "dragDropEnabled": true
       }
     ],
     "security": {
