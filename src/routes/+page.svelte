@@ -224,39 +224,46 @@
 <main class={{ busy: store.phase === "exporting" }}>
   <header data-tauri-drag-region>Squeeze</header>
 
-  {#if initError}
-    <p class="note bad glass" role="alert">{initError}</p>
-  {/if}
-
-  {#each store.rejected as r, i (i)}
-    <p class="note warn glass rejected" in:rise>
-      <span>{r.name} — {r.reason}</span>
-      <button type="button" class="dismiss" aria-label="Dismiss" onclick={() => store.dismissRejected(i)}>
-        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" /></svg>
-      </button>
-    </p>
-  {/each}
+  {#snippet notes()}
+    {#if initError}
+      <p class="note bad glass" role="alert">{initError}</p>
+    {/if}
+    {#each store.rejected as r, i (i)}
+      <p class="note warn glass rejected" in:rise>
+        <span>{r.name} — {r.reason}</span>
+        <button type="button" class="dismiss" aria-label="Dismiss" onclick={() => store.dismissRejected(i)}>
+          <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" /></svg>
+        </button>
+      </p>
+    {/each}
+  {/snippet}
 
   {#if store.phase === "drop"}
+    {@render notes()}
     <section class="drop" in:rise>
       <DropZone {dragOver} onchoose={chooseFiles} />
       {#if adding}<p class="reading">Reading videos…</p>{/if}
     </section>
   {:else}
-    <section class="files glass" in:rise>
-      {#each store.files as f (f.id)}
-        <FileRow
-          file={f}
-          progress={store.phase === "configure" ? null : (store.items[f.id] ?? null)}
-          onremove={store.phase === "configure" ? () => removeFile(f.id) : null}
-        />
-      {/each}
-    </section>
+    <!-- Everything above the controls scrolls as one region once the window is short, so the
+         settings and the Export row always stay on screen (min window height 420). -->
+    <div class="scroll">
+      {@render notes()}
+      <section class="files glass" in:rise>
+        {#each store.files as f (f.id)}
+          <FileRow
+            file={f}
+            progress={store.phase === "configure" ? null : (store.items[f.id] ?? null)}
+            onremove={store.phase === "configure" ? () => removeFile(f.id) : null}
+          />
+        {/each}
+      </section>
 
-    {#if store.phase === "configure"}
-      <DropZone compact {dragOver} onchoose={chooseFiles} />
-      {#if store.notice}<p class="notice num">{store.notice}</p>{/if}
-    {/if}
+      {#if store.phase === "configure"}
+        <DropZone compact {dragOver} onchoose={chooseFiles} />
+        {#if store.notice}<p class="notice num">{store.notice}</p>{/if}
+      {/if}
+    </div>
 
     {#if store.phase === "done"}
       <section class="done" in:rise>
@@ -320,6 +327,21 @@
     font-size: 12px;
     color: var(--sec);
     text-align: center;
+  }
+  .scroll {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* Room for capsule shadows and the drop zone's 1.02 breathe inside the clip. */
+    margin: -6px -8px;
+    padding: 6px 8px;
+  }
+  .scroll > :global(*) {
+    flex: none;
   }
   .files {
     flex: 1 1 auto;

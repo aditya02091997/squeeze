@@ -336,7 +336,8 @@
     transform-origin: 85% 100%;
     animation: pop var(--dur) var(--spring);
   }
-  /* Focus lives on the listbox; the active option's highlight is the focus indicator. */
+  /* Focus lives on the listbox (aria-activedescendant). The active option carries the visible
+     focus indicator: a solid 2 px ring in --focus-ring (>= 4.2:1 against the menu in both modes). */
   .menu:focus-visible {
     outline: none;
   }
@@ -359,7 +360,9 @@
   }
   li.active {
     background: var(--cap-sunk);
-    box-shadow: inset 0 0 0 1px var(--accent-glow);
+  }
+  .menu:focus li.active {
+    box-shadow: inset 0 0 0 2px var(--focus-ring);
   }
   .check {
     visibility: hidden;

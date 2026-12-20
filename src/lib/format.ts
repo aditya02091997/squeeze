@@ -29,20 +29,9 @@ export function formatEta(seconds: number): string {
   return `${clock(Math.round(seconds))} left`;
 }
 
-/** Dropdown label: "1080p · ~19 MB". */
-export function optionLabel(label: string, bytes: number, approx: boolean): string {
-  return `${label} · ${approx ? "~" : ""}${formatBytes(bytes)}`;
-}
-
 /** Resolution enum value to its label: "P1080" → "1080p". */
 export function resLabel(res: string): string {
   return res === "Original" ? "Original" : `${res.slice(1)}p`;
-}
-
-/** Target size label: per file, plus the batch total when there is more than one file. */
-export function targetLabel(mb: number, totalBytes: number, count: number): string {
-  const per = `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
-  return count > 1 ? `${per} · ≤ ${formatBytes(totalBytes)} total` : per;
 }
 
 /** "2160×3840". Probe reports display dimensions (rotation already applied), so no swapping. */

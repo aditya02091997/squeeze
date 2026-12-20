@@ -112,7 +112,7 @@
     transition: transform var(--dur) var(--spring);
   }
   .switch input:checked {
-    background: var(--accent);
+    background: var(--accent-fill);
   }
   .switch input:checked::before {
     transform: translateX(14px);

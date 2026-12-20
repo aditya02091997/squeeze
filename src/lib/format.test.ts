@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatDims, formatDuration, formatEta, optionLabel } from "./format";
+import { formatBytes, formatDims, formatDuration, formatEta } from "./format";
 
 describe("formatBytes", () => {
   it("rounds MB to whole numbers", () => expect(formatBytes(19_278_497)).toBe("19 MB"));
@@ -14,11 +14,6 @@ describe("durations", () => {
   it("formatDuration floors seconds", () => expect(formatDuration(74.37)).toBe("1:14"));
   it("formatDuration with hours", () => expect(formatDuration(3723)).toBe("1:02:03"));
   it("formatEta short", () => expect(formatEta(4.2)).toBe("0:04 left"));
-});
-
-describe("optionLabel", () => {
-  it("approx", () => expect(optionLabel("1080p", 19e6, true)).toBe("1080p · ~19 MB"));
-  it("exact", () => expect(optionLabel("20 MB", 40e6, false)).toBe("20 MB · 40 MB"));
 });
 
 describe("formatDims", () => {
