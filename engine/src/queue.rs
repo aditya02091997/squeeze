@@ -53,6 +53,7 @@ pub struct QueueSummary {
     pub cancelled: bool,
 }
 
+const OUTPUT_EXISTS: &str = "Output file already exists";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const BACKGROUND_POLL: Duration = Duration::from_millis(100);
 
@@ -70,6 +71,9 @@ fn encode(
     on_event: &(impl Fn(ItemEvent) + Send + Sync),
 ) -> Result<(), EncodeError> {
     let job = &item.job;
+    if std::fs::symlink_metadata(&job.output).is_ok() {
+        return Err(EncodeError::Failed(OUTPUT_EXISTS.to_string()));
+    }
     let threads = (encoder == EncoderKind::Software && control.low_priority()).then(background_threads);
     let args = build_args(&EncodeJob {
         input: &item.input,
@@ -137,8 +141,14 @@ pub fn run_queue(
                 }
                 let Some(item) = queue.lock().unwrap().pop_front() else { break };
 
+                if control.is_cancelled() {
+                    on_event(ItemEvent::Cancelled { id: item.id });
+                    continue;
+                }
+
                 let mut result = encode(tools, &item, cfg, encoder, control, on_event);
-                if encoder.is_hardware() && matches!(result, Err(EncodeError::Failed(_))) && !control.is_cancelled() {
+                let retry = matches!(&result, Err(EncodeError::Failed(r)) if r != OUTPUT_EXISTS);
+                if encoder.is_hardware() && retry && !control.is_cancelled() {
                     result = encode(tools, &item, cfg, EncoderKind::Software, control, on_event);
                 }
 
@@ -172,13 +182,16 @@ pub fn run_queue(
 }
 
 fn fmt_bytes(b: u64) -> String {
-    let b = b as f64;
-    if b >= 1e9 {
-        format!("{:.1} GB", b / 1e9)
-    } else if b >= 1e6 {
-        format!("{} MB", (b / 1e6).round())
+    // Round to each unit's display precision before choosing it, so 999.6 MB reads
+    // "1.0 GB" rather than "1000 MB", and 0.99995 MB reads "1 MB" rather than "1.0 MB".
+    let mb = b as f64 / 1e6;
+    let gb_shown = (mb / 100.0).round() / 10.0;
+    if gb_shown >= 1.0 {
+        format!("{gb_shown:.1} GB")
+    } else if (mb * 10.0).round() / 10.0 >= 1.0 {
+        format!("{} MB", mb.round())
     } else {
-        format!("{:.1} MB", b / 1e6)
+        format!("{mb:.1} MB")
     }
 }
 
@@ -215,6 +228,8 @@ mod tests {
             "2 videos · 1.4 GB → 40 MB · 1 failed"
         );
         assert_eq!(summary_text(&summary(1, 12_400_000, 900_000, 0)), "1 video · 12 MB → 0.9 MB");
+        // Unit seams: rounding decides the unit.
+        assert_eq!(summary_text(&summary(1, 999_600_000, 999_950, 0)), "1 video · 1.0 GB → 1 MB");
     }
 
     #[test]

@@ -215,7 +215,7 @@ fn kill_and_remove(child: &mut Child, output: Option<&Path>) {
 
 /// Runs ffmpeg with `args` (which must include `-progress pipe:1`; the last arg is the
 /// output file). Calls `on_progress` after every progress block. On cancel or failure the
-/// output file is deleted.
+/// output file is deleted, unless it already existed before the run.
 pub fn run_ffmpeg(
     tools: &Tools,
     args: &[String],
@@ -223,7 +223,12 @@ pub fn run_ffmpeg(
     control: &CancelToken,
     mut on_progress: impl FnMut(&Progress),
 ) -> Result<(), EncodeError> {
-    let output = args.last().map(PathBuf::from).filter(|p| p.extension().is_some());
+    // Only a file this run creates may be deleted: a file already at the output path
+    // belongs to the user and must survive a failure or cancel.
+    let output = args
+        .last()
+        .map(PathBuf::from)
+        .filter(|p| p.extension().is_some() && std::fs::symlink_metadata(p).is_err());
     let mut child = command(&tools.ffmpeg)
         .args(args)
         .stdin(Stdio::null())

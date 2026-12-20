@@ -118,6 +118,32 @@ fn failed_encode_reports_reason_and_removes_output() {
 }
 
 #[test]
+fn failure_never_deletes_preexisting_output() {
+    let t = tools();
+    let d = tmpdir("preexist");
+    let clip = make_clip(&d, 2);
+    let info = runner::probe(&t, &clip).unwrap();
+    let out = d.join("out.mp4");
+    std::fs::write(&out, b"user file, keep me").unwrap();
+    let job = EncodeJob {
+        input: &clip, output: &out, info: &info, codec: Codec::H264, encoder: EncoderKind::Software,
+        rate: RateControl::Quality, width: 320, height: 180, audio_kbps: Some(128),
+        threads: None, range: None, caps: Caps::default(),
+    };
+    // build_args uses -n, so ffmpeg refuses to overwrite and fails.
+    let r = runner::run_ffmpeg(&t, &build_args(&job), info.duration_s, &CancelToken::new(), |_| {});
+    assert!(matches!(r, Err(EncodeError::Failed(_))), "{r:?}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"user file, keep me");
+
+    // A cancel must not delete it either.
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let r = runner::run_ffmpeg(&t, &build_args(&job), info.duration_s, &cancel, |_| {});
+    assert!(r.is_err());
+    assert_eq!(std::fs::read(&out).unwrap(), b"user file, keep me");
+}
+
+#[test]
 fn thumbnail_is_a_jpeg() {
     let d = tmpdir("thumb");
     let clip = make_clip(&d, 6);

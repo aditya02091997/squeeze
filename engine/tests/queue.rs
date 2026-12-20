@@ -208,3 +208,26 @@ fn output_keeps_fps_and_creation_time() {
     let ct = info.creation_time.expect("creation_time kept");
     assert!(ct.starts_with("2025-06-01T12:00:00"), "{ct}");
 }
+
+#[test]
+fn existing_output_is_never_touched() {
+    let d = tmpdir("exists");
+    let out = d.join("out");
+    let a = make_clip(&d, "a.mov", 2, &[]);
+    let it = item("a", &a, &out);
+    std::fs::write(&it.job.output, b"user file, keep me").unwrap();
+    // Hardware first, so a fallback to software would also be caught.
+    let cfg = QueueConfig {
+        codec: Codec::H264,
+        encoders: vec![(EncoderKind::Nvenc, Codec::H264), (EncoderKind::Software, Codec::H264)],
+        caps: Caps::default(),
+        hw_slots: 1,
+        sw_slots: 0,
+    };
+    let path = it.job.output.clone();
+    let s = run_queue(&tools(), vec![it], &cfg, &CancelToken::new(), |_| {});
+    assert_eq!(s.done, 0);
+    assert_eq!(s.failed.len(), 1);
+    assert_eq!(s.failed[0].1, "Output file already exists");
+    assert_eq!(std::fs::read(&path).unwrap(), b"user file, keep me");
+}
