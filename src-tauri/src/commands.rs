@@ -106,6 +106,56 @@ pub fn notification_body(s: &QueueSummary) -> Option<String> {
     Some(summary_text(s))
 }
 
+/// The export slot, held from before the export's first await so a Cancel that
+/// arrives during validation (free-space check, etc.) reaches it. Dropping the
+/// claim frees the slot; `hand_off` leaves it set for the queue thread to clear.
+struct ExportClaim<'a> {
+    slot: &'a Mutex<Option<CancelToken>>,
+    token: CancelToken,
+    armed: bool,
+}
+
+impl ExportClaim<'_> {
+    fn token(&self) -> &CancelToken {
+        &self.token
+    }
+
+    fn hand_off(mut self) -> CancelToken {
+        self.armed = false;
+        self.token.clone()
+    }
+}
+
+impl Drop for ExportClaim<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            *self.slot.lock().unwrap() = None;
+        }
+    }
+}
+
+fn claim_export(slot: &Mutex<Option<CancelToken>>, background: bool) -> Result<ExportClaim<'_>, String> {
+    let mut s = slot.lock().unwrap();
+    if s.is_some() {
+        return Err("An export is already running".into());
+    }
+    let token = CancelToken::new();
+    token.set_low_priority(background);
+    *s = Some(token.clone());
+    Ok(ExportClaim { slot, token, armed: true })
+}
+
+fn cancel_slot(slot: &Mutex<Option<CancelToken>>) {
+    if let Some(t) = slot.lock().unwrap().as_ref() {
+        t.cancel();
+    }
+}
+
+/// What the UI gets when Cancel lands before the queue started: nothing was written.
+fn cancelled_before_start() -> QueueDone {
+    QueueDone { summary: QueueSummary { cancelled: true, ..Default::default() }, text: String::new() }
+}
+
 fn thumb_data_url(bytes: &[u8]) -> String {
     format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
 }
@@ -392,6 +442,8 @@ pub async fn export(
             return Err("Enter a size above 0 MB".into());
         }
     }
+    // Claim the slot before any await; any early return below frees it.
+    let claim = claim_export(&state.export, background)?;
     let files: Vec<FileItem> = state.files.lock().unwrap().clone();
     if files.is_empty() {
         return Err("No files to export".into());
@@ -416,16 +468,12 @@ pub async fn export(
     if let Some(e) = disk_space_error(needed, free) {
         return Err(e);
     }
-
-    let token = CancelToken::new();
-    token.set_low_priority(background);
-    {
-        let mut slot = state.export.lock().unwrap();
-        if slot.is_some() {
-            return Err("An export is already running".into());
-        }
-        *slot = Some(token.clone());
+    if claim.token().is_cancelled() {
+        drop(claim);
+        let _ = app.emit("queue-done", cancelled_before_start());
+        return Ok(());
     }
+    let token = claim.hand_off();
     // Free the machine for the real work.
     if let Some(r) = state.refine.lock().unwrap().take() {
         r.cancel();
@@ -468,9 +516,7 @@ pub async fn export(
 
 #[tauri::command]
 pub fn cancel_export(state: State<'_, AppState>) {
-    if let Some(t) = state.export.lock().unwrap().as_ref() {
-        t.cancel();
-    }
+    cancel_slot(&state.export);
 }
 
 #[tauri::command]
@@ -511,6 +557,28 @@ mod tests {
         std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
         assert_eq!(single_file_output(&dir.join("clip.mov")), dir.join("clip (2).mp4"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn export_claim_is_cancellable_before_the_queue_starts() {
+        let slot: Mutex<Option<CancelToken>> = Mutex::new(None);
+        let claim = claim_export(&slot, false).unwrap();
+        // A second export is refused while the first holds the slot.
+        assert_eq!(claim_export(&slot, false).err().as_deref(), Some("An export is already running"));
+        // Cancel during validation (e.g. the free-space check) reaches this export.
+        cancel_slot(&slot);
+        assert!(claim.token().is_cancelled());
+        let done = cancelled_before_start();
+        assert!(done.summary.cancelled);
+        assert_eq!((done.summary.done, done.text.as_str()), (0, ""));
+        assert_eq!(notification_body(&done.summary), None);
+        // Abandoning the claim (error or early cancel) frees the slot.
+        drop(claim);
+        assert!(slot.lock().unwrap().is_none());
+        // Handing off keeps the token in the slot for the queue thread to clear.
+        let token = claim_export(&slot, true).unwrap().hand_off();
+        assert!(token.low_priority());
+        assert!(slot.lock().unwrap().is_some());
     }
 
     #[test]
