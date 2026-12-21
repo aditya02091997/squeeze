@@ -3,7 +3,7 @@
 # target-triple names (ffmpeg-aarch64-apple-darwin, ...).
 #
 # YOU choose the source: this script downloads nothing by default. Pass explicit URLs of
-# the executables (not archives) for the host architecture, e.g.
+# the executables, or .zip files each holding one, for the host architecture, e.g.
 #   FFMPEG_URL=https://.../ffmpeg FFPROBE_URL=https://.../ffprobe \
 #   FFMPEG_SHA256=<hex> FFPROBE_SHA256=<hex> scripts/fetch-ffmpeg.sh
 # Builds with libx264/libx265 are GPL: shipping them makes the app's distribution GPL-bound.
@@ -25,11 +25,24 @@ trap 'rm -rf "$tmp"' EXIT
 
 fetch() { # name url sha
   local name=$1 url=$2 sha=${3:-}
-  curl -fL --proto '=https' -o "$tmp/$name" "$url"
+  local dl="$tmp/dl-$name"
+  mkdir "$dl"
+  curl -fL --proto '=https' -o "$dl/download" "$url"
   if [ -n "$sha" ]; then
-    echo "$sha  $tmp/$name" | shasum -a 256 -c - || { echo "checksum mismatch for $name" >&2; exit 1; }
+    echo "$sha  $dl/download" | shasum -a 256 -c - || { echo "checksum mismatch for $name" >&2; exit 1; }
   else
     echo "warning: no SHA256 given for $name; not verified" >&2
+  fi
+  # A .zip holding the one executable, or the executable itself.
+  if file "$dl/download" | grep -q "Zip archive"; then
+    mkdir "$dl/unzipped"
+    unzip -q "$dl/download" -d "$dl/unzipped"
+    local found
+    found="$(find "$dl/unzipped" -type f -name "$name" | head -n 1)"
+    [ -n "$found" ] || { echo "no $name inside the zip" >&2; exit 1; }
+    mv "$found" "$tmp/$name"
+  else
+    mv "$dl/download" "$tmp/$name"
   fi
   chmod +x "$tmp/$name"
   file "$tmp/$name" | grep -q "Mach-O.*executable.*$arch" || { echo "$name is not a Mach-O $arch executable" >&2; exit 1; }
@@ -44,6 +57,10 @@ fetch ffmpeg "$FFMPEG_URL" "${FFMPEG_SHA256:-}"
 fetch ffprobe "$FFPROBE_URL" "${FFPROBE_SHA256:-}"
 
 mkdir -p "$root/src-tauri/binaries"
+# Dev symlinks (scripts/dev-sidecars.sh) are replaced, never written through.
+for t in ffmpeg ffprobe; do
+  if [ -L "$root/src-tauri/binaries/$t-$triple" ]; then rm "$root/src-tauri/binaries/$t-$triple"; fi
+done
 install -m 755 "$tmp/ffmpeg" "$root/src-tauri/binaries/ffmpeg-$triple"
 install -m 755 "$tmp/ffprobe" "$root/src-tauri/binaries/ffprobe-$triple"
 echo "installed ffmpeg-$triple and ffprobe-$triple"

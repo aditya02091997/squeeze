@@ -31,6 +31,15 @@ cargo run --release -p engine --example gate
    ```
    FFMPEG_URL=... FFPROBE_URL=... FFMPEG_SHA256=... FFPROBE_SHA256=... scripts/fetch-ffmpeg.sh
    ```
+   URLs may point at the executables or at `.zip` files each holding one. Tested with Martin Riedl's static 9.1 arm64 build (GPL v3, includes VideoToolbox, libx264, libx265):
+   ```
+   B=https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1
+   FFMPEG_URL=$B/ffmpeg.zip FFPROBE_URL=$B/ffprobe.zip \
+   FFMPEG_SHA256=1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1 \
+   FFPROBE_SHA256=6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd \
+   scripts/fetch-ffmpeg.sh
+   ```
+   That gives a 60 MB `.dmg` (132 MB installed). Dev symlinks in `src-tauri/binaries/` are replaced, never written through.
    The script is macOS-only and rejects universal binaries. On Windows, place the sidecars manually as `ffmpeg-x86_64-pc-windows-msvc.exe` and `ffprobe-x86_64-pc-windows-msvc.exe`.
    The script verifies the checksum, that the binary is a Mach-O for this arch, and that it links only system libraries, then writes `src-tauri/binaries/ffmpeg-<triple>` and `ffprobe-<triple>` (gitignored).
 2. `npm run tauri build -- --bundles app,dmg`
