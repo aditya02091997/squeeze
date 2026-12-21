@@ -3,6 +3,13 @@
 Desktop video compressor (Tauri 2 + Svelte 5 + a Rust `engine` crate driving FFmpeg).
 Drop videos, pick a resolution or target size, export MP4.
 
+## Install
+
+Download the `.dmg` from [Releases](https://github.com/aditya02091997/squeeze/releases) (Apple silicon Macs only), open it and drag Squeeze to Applications. The app isn't signed or notarized, so macOS blocks the first launch:
+
+1. Open Squeeze. When macOS says it can't verify the app, close the message.
+2. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to Squeeze.
+
 ## Dev setup
 
 - Rust (stable, via rustup) and Node 20+.
@@ -50,7 +57,7 @@ At runtime a release build looks for the sidecars next to its executable, then `
 
 ### Unsigned builds
 
-Builds are not code-signed or notarized. On macOS, right-click the app and choose Open the first time. On Windows, SmartScreen shows "Run anyway" under More info.
+Builds are not code-signed or notarized. On macOS, allow the first launch under System Settings → Privacy & Security → Open Anyway (see Install; current macOS no longer offers right-click → Open for unsigned apps). On Windows, SmartScreen shows "Run anyway" under More info.
 
 ### Licensing
 
