@@ -1,0 +1,94 @@
+# Builds the Windows setup .exe on a GitHub-hosted Windows machine.
+# - Every push to the windows-installer branch: build and test only; the .exe is kept as a
+#   downloadable artifact of the run.
+# - Run by hand (Actions → Windows installer → Run workflow, once this file is on main): builds
+#   the given release tag and attaches the .exe to that release.
+name: Windows installer
+
+on:
+  push:
+    branches: [windows-installer]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach the installer to (e.g. v0.1.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      # Gyan's static FFmpeg 9.1 "essentials" release build (GPL v3): libx264, libx265, zimg,
+      # NVENC, Quick Sync (libvpl) and AMF. The checksum is the one GitHub records for the asset.
+      FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip
+      FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Download FFmpeg, verify it and install the sidecars
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "ffmpeg"
+          Invoke-WebRequest $env:FFMPEG_URL -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:FFMPEG_SHA256) { throw "FFmpeg checksum mismatch: got $hash" }
+          Expand-Archive $zip $dir
+          $bin = (Get-ChildItem $dir -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          New-Item -ItemType Directory -Force src-tauri\binaries | Out-Null
+          Copy-Item (Join-Path $bin "ffmpeg.exe") src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe
+          Copy-Item (Join-Path $bin "ffprobe.exe") src-tauri\binaries\ffprobe-x86_64-pc-windows-msvc.exe
+          # The build's README lists its exact configuration and library versions.
+          $readme = Get-ChildItem $dir -Recurse -Filter README.txt | Select-Object -First 1
+          if ($readme) { Copy-Item $readme.FullName (Join-Path $env:RUNNER_TEMP "ffmpeg-windows-build-README.txt") }
+          # The engine tests look for ffmpeg on PATH.
+          $bin | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe -hide_banner -version | Select-Object -First 1
+          & src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe -hide_banner -encoders | Select-String "nvenc|qsv|amf|libx264|libx265"
+
+      - run: npm ci
+
+      - name: Tests
+        run: |
+          cargo test -p engine -p squeeze
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+
+      - name: Build the installer
+        run: npx tauri build --bundles nsis
+
+      - name: Attach the installer to the release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = Get-ChildItem target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
+          if (-not $exe) { throw "No setup .exe was built" }
+          "SHA-256 $((Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower())  $($exe.Name)"
+          $files = @($exe.FullName)
+          $readme = Join-Path $env:RUNNER_TEMP "ffmpeg-windows-build-README.txt"
+          if (Test-Path $readme) { $files += $readme }
+          gh release upload "${{ inputs.tag }}" @files --clobber
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: ignore
