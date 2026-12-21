@@ -54,4 +54,6 @@ Builds are not code-signed or notarized. On macOS, right-click the app and choos
 
 ### Licensing
 
+Squeeze is licensed under the GNU General Public License v3.0 or later; see [LICENSE](LICENSE).
+
 FFmpeg builds that include libx264/libx265 are GPL. Distributing such a build makes the bundle subject to the GPL (offer source, include the license text).
