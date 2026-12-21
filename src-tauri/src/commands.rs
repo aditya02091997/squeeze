@@ -6,7 +6,7 @@ use engine::estimate::{instant_for_res, refined_bytes};
 use engine::ffargs::EncoderKind;
 use engine::intake::{expand_paths, Rejected};
 use engine::naming::{output_name, unique_path_avoiding};
-use engine::plan::{free_bytes, plan_job, resolution_options, target_option as engine_target_option};
+use engine::plan::{cap_at_source, free_bytes, plan_job, resolution_options, target_option as engine_target_option};
 use engine::plan::{ResOption, TargetOption};
 use engine::probe::VideoInfo;
 use engine::queue::{fmt_bytes, run_queue, summary_text, ItemEvent, QueueConfig, QueueItem, QueueSummary};
@@ -64,18 +64,23 @@ fn audio_for(info: &VideoInfo) -> u32 {
 }
 
 fn instant_file_bytes(info: &VideoInfo, res: Res, codec: Codec, enc: EncoderKind) -> u64 {
-    instant_for_res(info.width, info.height, info.fps, info.duration_s, effective_res(info, res), codec, enc,
-        audio_for(info))
+    cap_at_source(info, instant_for_res(info.width, info.height, info.fps, info.duration_s,
+        effective_res(info, res), codec, enc, audio_for(info)))
 }
 
 /// Single-file export: the path the user picked in the save dialog, always
 /// ending in `.mp4` (output is MP4 only), and never an existing file. A typed
 /// video extension (`.mov`, `.mkv`, ...) is replaced; any other suffix
-/// (`my.final`) is kept as part of the name and `.mp4` is appended.
+/// (`my.final`) is kept as part of the name and `.mp4` is appended. A video
+/// extension the save panel already suffixed (`typed.mov.mp4`) is dropped.
 pub fn single_file_output(picked: &Path) -> PathBuf {
     let ext = picked.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
     let p = match ext.as_deref() {
-        Some("mp4") => picked.to_path_buf(),
+        // `typed.mov.mp4`: the macOS save panel appended .mp4 to a typed video extension.
+        Some("mp4") => match picked.file_stem().map(Path::new) {
+            Some(stem) if engine::probe::is_supported_path(stem) => picked.with_file_name(stem).with_extension("mp4"),
+            _ => picked.to_path_buf(),
+        },
         Some(_) if engine::probe::is_supported_path(picked) => picked.with_extension("mp4"),
         Some(_) => {
             let mut s = picked.as_os_str().to_os_string();
@@ -377,6 +382,7 @@ pub async fn refine(app: AppHandle, state: State<'_, AppState>, res: Res, codec:
             let (w, h) = output_dims(f.info.width, f.info.height, eff);
             match refined_bytes(&tools, &f.path, &f.info, w, h, codec, enc, det.caps, AUDIO_KBPS, &token) {
                 Ok(b) => {
+                    let b = cap_at_source(&f.info, b);
                     st.refine_cache.lock().unwrap().insert(key, b);
                     total += b;
                 }
@@ -531,6 +537,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn file_estimates_never_exceed_the_source() {
+        let info = VideoInfo {
+            width: 1280, height: 720, rotation: 0, fps: 30.0, duration_s: 60.0, size_bytes: 2_000_000,
+            has_audio: true, hdr: false, video_codec: "vp9".into(), creation_time: None,
+        };
+        // The uncapped Original estimate is 7_747_430 (engine plan tests).
+        assert_eq!(instant_file_bytes(&info, Res::Original, Codec::H264, EncoderKind::Software), 2_000_000);
+    }
+
+    #[test]
     fn single_file_output_never_overwrites() {
         let dir = std::env::temp_dir().join(format!("squeeze-single-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -553,6 +569,12 @@ mod tests {
         assert_eq!(single_file_output(&dir.join("my.final")), dir.join("my.final.mp4"));
         // Any-case .mp4 is kept as typed.
         assert_eq!(single_file_output(&dir.join("CLIP.MP4")), dir.join("CLIP.MP4"));
+        // The macOS save panel appends .mp4 to a typed video extension: drop the typed one.
+        assert_eq!(single_file_output(&dir.join("typed.mov.mp4")), dir.join("typed.mp4"));
+        assert_eq!(single_file_output(&dir.join("clip.MKV.mp4")), dir.join("clip.mp4"));
+        assert_eq!(single_file_output(&dir.join("clip.mp4.mp4")), dir.join("clip.mp4"));
+        // A non-video suffix before .mp4 stays part of the name.
+        assert_eq!(single_file_output(&dir.join("my.final.mp4")), dir.join("my.final.mp4"));
         // The corrected name still never overwrites.
         std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
         assert_eq!(single_file_output(&dir.join("clip.mov")), dir.join("clip (2).mp4"));

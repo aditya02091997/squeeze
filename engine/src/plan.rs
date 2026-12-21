@@ -6,6 +6,7 @@ use crate::naming::{output_name, unique_path_avoiding};
 use crate::probe::VideoInfo;
 use crate::sizing::{
     AUDIO_KBPS, Choice, Codec, Res, Source, available_resolutions, output_dims, plan_target,
+    video_kbps_for_target,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -50,23 +51,47 @@ fn effective_res(f: &VideoInfo, res: Res) -> Res {
 }
 
 pub fn resolution_options(files: &[VideoInfo], codec: Codec, enc: EncoderKind) -> Vec<ResOption> {
-    let mut all = vec![Res::Original];
-    all.extend(Res::PRESETS);
-    all.into_iter()
+    let dims = |f: &VideoInfo, r: Res| output_dims(f.width, f.height, effective_res(f, r));
+    let presets: Vec<Res> = Res::PRESETS
+        .into_iter()
         .filter(|r| files.iter().any(|f| available_resolutions(f.width, f.height).contains(r)))
+        .collect();
+    // Original is a duplicate when a listed preset gives every file the same size.
+    let original_dup = presets.iter().any(|&p| files.iter().all(|f| dims(f, p) == dims(f, Res::Original)));
+    let mut all = if original_dup || files.is_empty() { vec![] } else { vec![Res::Original] };
+    all.extend(presets);
+    all.into_iter()
         .map(|res| {
             let total_bytes = files
                 .iter()
                 .map(|f| {
-                    instant_for_res(
+                    cap_at_source(f, instant_for_res(
                         f.width, f.height, f.fps, f.duration_s,
                         effective_res(f, res), codec, enc, audio_for(f),
-                    )
+                    ))
                 })
                 .sum();
             ResOption { res, total_bytes }
         })
         .collect()
+}
+
+/// An export never ends up bigger than its source (see `redo_rate`), so a
+/// per-file estimate is capped at the source size. Unknown (0) size: unchanged.
+pub fn cap_at_source(f: &VideoInfo, bytes: u64) -> u64 {
+    if f.size_bytes > 0 { bytes.min(f.size_bytes) } else { bytes }
+}
+
+/// After a fixed-quality encode came out bigger than its source (an efficient
+/// source codec such as VP9 or HEVC re-encoded to H.264), the rate to redo it at:
+/// target-size mode aimed at the source's own size. `None` keeps the first encode.
+/// A cap via `-maxrate` isn't used: it switches VideoToolbox into bitrate mode.
+pub fn redo_rate(f: &VideoInfo, job: &PlannedJob, out_bytes: u64) -> Option<RateControl> {
+    if job.rate != RateControl::Quality || f.size_bytes == 0 || f.duration_s <= 0.0 || out_bytes <= f.size_bytes {
+        return None;
+    }
+    let video_kbps = video_kbps_for_target(f.size_bytes as f64 / 1_000_000.0, f.duration_s, job.audio_kbps);
+    (video_kbps >= 1.0).then_some(RateControl::Bitrate { video_kbps })
 }
 
 /// The size a file is actually planned at for a target: the target, or the
@@ -207,10 +232,9 @@ mod tests {
         let files = [vi(3840, 2160, 60.0, true), vi(1280, 720, 60.0, true)];
         let opts = resolution_options(&files, Codec::H264, EncoderKind::Software);
         let res: Vec<Res> = opts.iter().map(|o| o.res).collect();
-        assert_eq!(
-            res,
-            vec![Res::Original, Res::P2160, Res::P1440, Res::P1080, Res::P720, Res::P480]
-        );
+        // Original is hidden: 2160p gives the same output for both files (the 720p
+        // file never upscales, so it stays at its own size either way).
+        assert_eq!(res, vec![Res::P2160, Res::P1440, Res::P1080, Res::P720, Res::P480]);
         let o1080 = opts.iter().find(|o| o.res == Res::P1080).unwrap();
         // Software H.264 bpp 0.032, 30 fps, 60 s, audio 128 kbps, +2% overhead.
         // 4K file at 1080p: 0.032*1920*1080*30*60/8 = 14_929_920; audio 960_000;
@@ -220,6 +244,23 @@ mod tests {
         // Total 23_955_148 (+-1 for float truncation).
         let expect: u64 = 23_955_148;
         assert!(o1080.total_bytes.abs_diff(expect) <= 1, "got {}", o1080.total_bytes);
+    }
+
+    #[test]
+    fn original_is_listed_only_when_no_preset_matches_it() {
+        let res = |files: &[VideoInfo]| -> Vec<Res> {
+            resolution_options(files, Codec::H264, EncoderKind::Software).iter().map(|o| o.res).collect()
+        };
+        assert_eq!(res(&[vi(3840, 2160, 10.0, true)]), vec![Res::P2160, Res::P1440, Res::P1080, Res::P720, Res::P480]);
+        assert_eq!(res(&[vi(1080, 1920, 10.0, true)]), vec![Res::P1080, Res::P720, Res::P480]);
+        // A non-standard size keeps Original (3840x1600: no preset has a 1600 short edge).
+        assert_eq!(res(&[vi(3840, 1600, 10.0, true)]), vec![Res::Original, Res::P1440, Res::P1080, Res::P720, Res::P480]);
+        // Batch: 1080p leaves a 1000x500 file at its own size too, so Original is a duplicate.
+        assert_eq!(res(&[vi(1920, 1080, 10.0, true), vi(1000, 500, 10.0, true)]),
+            vec![Res::P1080, Res::P720, Res::P480]);
+        // Original stays if no preset leaves every file at its own size.
+        assert_eq!(res(&[vi(3840, 1600, 10.0, true), vi(1920, 1080, 10.0, true)]),
+            vec![Res::Original, Res::P1440, Res::P1080, Res::P720, Res::P480]);
     }
 
     #[test]
@@ -297,6 +338,44 @@ mod tests {
             RateControl::Bitrate { video_kbps } => assert!(video_kbps.is_finite() && video_kbps > 0.0),
             _ => panic!("expected bitrate"),
         }
+    }
+
+    #[test]
+    fn estimates_never_exceed_the_source_size() {
+        assert_eq!(cap_at_source(&vs(1280, 720, 8.0, true, 1_000_000), 2_000_000), 1_000_000);
+        assert_eq!(cap_at_source(&vs(1280, 720, 8.0, true, 1_000_000), 500_000), 500_000);
+        // Unknown (0) source size: the estimate stands.
+        assert_eq!(cap_at_source(&vs(1280, 720, 8.0, true, 0), 2_000_000), 2_000_000);
+        // A 2 MB 720p source: 720p (its own size) would be estimated at 7_747_430 (see
+        // resolution_options_union_and_cap) but is shown at its own 2 MB.
+        let opts = resolution_options(&[vs(1280, 720, 60.0, true, 2_000_000)], Codec::H264, EncoderKind::Software);
+        assert_eq!(opts[0].res, Res::P720);
+        assert_eq!(opts[0].total_bytes, 2_000_000);
+    }
+
+    #[test]
+    fn redo_when_a_quality_encode_outgrows_its_source() {
+        let job = |rate, audio_kbps| PlannedJob {
+            output: "/o/x.mp4".into(), width: 1280, height: 720, rate, audio_kbps,
+        };
+        // 2 MB, 8 s source: 2 * 8000 / 8 = 2000 kbps total; video = 2000 * 0.98 - 128 = 1832.
+        let src = vs(1280, 720, 8.0, true, 2_000_000);
+        match redo_rate(&src, &job(RateControl::Quality, 128), 2_400_000) {
+            Some(RateControl::Bitrate { video_kbps }) => assert!((video_kbps - 1832.0).abs() < 1e-6, "got {video_kbps}"),
+            other => panic!("expected bitrate redo, got {other:?}"),
+        }
+        // Silent source: video = 1960.
+        match redo_rate(&src, &job(RateControl::Quality, 0), 2_400_000) {
+            Some(RateControl::Bitrate { video_kbps }) => assert!((video_kbps - 1960.0).abs() < 1e-6, "got {video_kbps}"),
+            other => panic!("expected bitrate redo, got {other:?}"),
+        }
+        // Not bigger than the source, a target-size job, or an unknown size: keep it.
+        assert_eq!(redo_rate(&src, &job(RateControl::Quality, 128), 2_000_000), None);
+        assert_eq!(redo_rate(&src, &job(RateControl::Bitrate { video_kbps: 900.0 }, 128), 2_400_000), None);
+        assert_eq!(redo_rate(&vs(1280, 720, 8.0, true, 0), &job(RateControl::Quality, 128), 2_400_000), None);
+        // A source too small to leave any video bitrate: keep the first encode.
+        // 10 KB over 8 s = 10 kbps total, below the 128 kbps audio.
+        assert_eq!(redo_rate(&vs(1280, 720, 8.0, true, 10_000), &job(RateControl::Quality, 128), 20_000), None);
     }
 
     #[test]

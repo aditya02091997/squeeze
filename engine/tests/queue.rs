@@ -234,3 +234,26 @@ fn existing_output_is_never_touched() {
     assert_eq!(s.failed[0].1, "Output file already exists");
     assert_eq!(std::fs::read(&path).unwrap(), b"user file, keep me");
 }
+
+#[test]
+fn quality_export_bigger_than_source_is_redone_at_source_size() {
+    let d = tmpdir("inflate");
+    let out = d.join("out");
+    let a = make_clip(&d, "a.mov", 3, &[]);
+    let mut info = runner::probe(&tools(), &a).unwrap();
+    // Pretend the source is far more efficiently coded than a fixed-quality
+    // H.264 encode can match: 100 KB for 3 s.
+    info.size_bytes = 100_000;
+    let it = item_with("a", &a, info, &out);
+    let events = Mutex::new(Vec::new());
+    let s = run_queue(&tools(), vec![it], &sw_config(), &CancelToken::new(), |e| events.lock().unwrap().push(e));
+    assert_eq!(s.done, 1);
+    let bytes = events.lock().unwrap().iter().find_map(|e| match e {
+        ItemEvent::Done { bytes, .. } => Some(*bytes),
+        _ => None,
+    }).unwrap();
+    assert!(bytes <= 100_000, "output {bytes} bytes is bigger than the 100_000-byte source");
+    assert_eq!(s.out_bytes, bytes);
+    // Only the final output is left behind.
+    assert_eq!(outputs(&out), vec![out.join("a_240p.mp4")]);
+}

@@ -2,13 +2,14 @@
 //! hardware-to-software fallback, cancel, background mode and a batch summary.
 
 use crate::ffargs::{build_args, Caps, EncodeJob, EncoderKind};
-use crate::plan::PlannedJob;
+use crate::naming::unique_path_avoiding;
+use crate::plan::{redo_rate, PlannedJob};
 use crate::probe::VideoInfo;
 use crate::runner::{run_ffmpeg, CancelToken, EncodeError, Tools};
 use crate::sizing::Codec;
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -100,6 +101,47 @@ fn encode(
     })
 }
 
+fn len(p: &Path) -> u64 {
+    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+}
+
+/// A finished fixed-quality export bigger than its source is redone at the
+/// source's size. The first encode is set aside until the redo finishes, and the
+/// smaller of the two is kept; a failed redo keeps the first, a cancel keeps neither.
+fn redo_if_bigger(
+    item: &QueueItem,
+    run: &impl Fn(&QueueItem) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    let out = &item.job.output;
+    let first_bytes = len(out);
+    let Some(rate) = redo_rate(&item.info, &item.job, first_bytes) else { return Ok(()) };
+    let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let aside = unique_path_avoiding(&out.with_file_name(format!(".{name}.first")), &[]);
+    if std::fs::rename(out, &aside).is_err() {
+        return Ok(());
+    }
+    let mut redo = item.clone();
+    redo.job.rate = rate;
+    let keep_first = |remove_out: bool| {
+        if remove_out {
+            let _ = std::fs::remove_file(out);
+        }
+        std::fs::rename(&aside, out).map_err(|e| EncodeError::Failed(e.to_string()))
+    };
+    match run(&redo) {
+        Ok(()) if len(out) < first_bytes => {
+            let _ = std::fs::remove_file(&aside);
+            Ok(())
+        }
+        Ok(()) => keep_first(true),
+        Err(EncodeError::Cancelled) => {
+            let _ = std::fs::remove_file(&aside);
+            Err(EncodeError::Cancelled)
+        }
+        Err(EncodeError::Failed(_)) => keep_first(false),
+    }
+}
+
 /// Runs every item, emitting events as they happen, and returns the batch summary.
 pub fn run_queue(
     tools: &Tools,
@@ -147,15 +189,22 @@ pub fn run_queue(
                     continue;
                 }
 
-                let mut result = encode(tools, &item, cfg, encoder, control, on_event);
-                let retry = matches!(&result, Err(EncodeError::Failed(r)) if r != OUTPUT_EXISTS);
-                if encoder.is_hardware() && retry && !control.is_cancelled() {
-                    result = encode(tools, &item, cfg, EncoderKind::Software, control, on_event);
+                let run = |it: &QueueItem| {
+                    let mut result = encode(tools, it, cfg, encoder, control, on_event);
+                    let retry = matches!(&result, Err(EncodeError::Failed(r)) if r != OUTPUT_EXISTS);
+                    if encoder.is_hardware() && retry && !control.is_cancelled() {
+                        result = encode(tools, it, cfg, EncoderKind::Software, control, on_event);
+                    }
+                    result
+                };
+                let mut result = run(&item);
+                if result.is_ok() && !control.is_cancelled() {
+                    result = redo_if_bigger(&item, &run);
                 }
 
                 let event = match result {
                     Ok(()) => {
-                        let bytes = std::fs::metadata(&item.job.output).map(|m| m.len()).unwrap_or(0);
+                        let bytes = len(&item.job.output);
                         let mut sum = summary.lock().unwrap();
                         sum.done += 1;
                         sum.in_bytes += item.info.size_bytes;
