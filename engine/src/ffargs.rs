@@ -213,6 +213,8 @@ pub fn build_args(j: &EncodeJob) -> Vec<String> {
     } else {
         a.push("-y".into());
     }
+    // Output is MP4 only, whatever the file name says.
+    a.extend(["-f".into(), "mp4".into()]);
     a.push(j.output.to_string_lossy().into_owned());
     a
 }
@@ -329,6 +331,21 @@ mod tests {
         assert!(a.iter().any(|x| x == "-n"));
         assert_eq!(a.last().map(String::as_str), Some("/out/a_1080p.mp4"));
         assert_eq!(val(&a, "-progress"), Some("pipe:1"));
+    }
+
+    #[test]
+    fn output_container_is_always_forced_to_mp4() {
+        let i = info(1920, 1080, 0, false);
+        let mut j = job(&i, Codec::H264, EncoderKind::Software);
+        j.output = Path::new("/out/clip.mov");
+        let a = build_args(&j);
+        let n = a.len();
+        assert_eq!(&a[n - 3..], ["-f", "mp4", "/out/clip.mov"]);
+        j.range = Some((1.0, 2.0));
+        j.audio_kbps = None;
+        let a = build_args(&j);
+        let n = a.len();
+        assert_eq!(&a[n - 3..], ["-f", "mp4", "/out/clip.mov"]);
     }
 
     #[test]

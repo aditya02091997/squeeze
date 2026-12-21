@@ -1,156 +1,415 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { onMount } from "svelte";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { open, save } from "@tauri-apps/plugin-dialog";
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { LazyStore } from "@tauri-apps/plugin-store";
+  import { api, events, type Choice, type Codec, type Dest } from "$lib/api";
+  import { AppStore, exportTarget, type Mode } from "$lib/store.svelte";
+  import { syncOptions } from "$lib/sync.svelte";
+  import DropZone from "$lib/components/DropZone.svelte";
+  import FileRow from "$lib/components/FileRow.svelte";
+  import ModeSwitch from "$lib/components/ModeSwitch.svelte";
+  import PresetSelect from "$lib/components/PresetSelect.svelte";
+  import CodecToggle from "$lib/components/CodecToggle.svelte";
+  import ExportBar from "$lib/components/ExportBar.svelte";
+  import { rise } from "$lib/motion";
 
-  let name = $state("");
-  let greetMsg = $state("");
+  const VIDEO_EXTS = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
+  const DEBOUNCE_MS = 300;
 
-  async function greet(event: Event) {
-    event.preventDefault();
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    greetMsg = await invoke("greet", { name });
+  const prefs = new LazyStore("prefs.json");
+  const store = new AppStore({ get: (k) => prefs.get(k), set: (k, v) => prefs.set(k, v) });
+
+  let dragOver = $state(false);
+  let adding = $state(false);
+
+  const filesKey = $derived(store.files.map((f) => f.id).join(","));
+  const choice = $derived.by((): Choice | null => {
+    if (store.mode === "resolution") return store.res ? { mode: "resolution", value: store.res } : null;
+    const mb = store.effectiveTargetMb;
+    return mb === null ? null : { mode: "targetMb", value: mb };
+  });
+  const canExport = $derived(!store.initError && !adding && !store.starting && !!store.options && choice !== null);
+
+  onMount(() => {
+    const unlisteners: (() => void)[] = [];
+    let disposed = false;
+
+    store.loadPrefs().catch(() => {});
+    // Instant options for the current files and codec, once the backend is initialized.
+    const stopOptions = syncOptions(store, api.options);
+    api
+      .init()
+      .then(() => store.markReady())
+      .catch((e) => (store.initError = String(e)));
+
+    Promise.all([
+      events.onItem((e) => store.applyItemEvent(e)),
+      events.onQueueDone((d) => store.finish(d)),
+      events.onRefined((e) => store.applyRefined(e)),
+      getCurrentWebview().onDragDropEvent((ev) => {
+        const p = ev.payload;
+        if (store.phase === "exporting" || store.phase === "done") {
+          dragOver = false;
+          return;
+        }
+        if (p.type === "enter" || p.type === "over") dragOver = true;
+        else if (p.type === "leave") dragOver = false;
+        else {
+          dragOver = false;
+          addPaths(p.paths);
+        }
+      }),
+    ]).then((fns) => {
+      if (disposed) fns.forEach((f) => f());
+      else unlisteners.push(...fns);
+    });
+
+    return () => {
+      disposed = true;
+      stopOptions();
+      unlisteners.forEach((f) => f());
+    };
+  });
+
+  // Refined estimate for the selected resolution (debounced). Results arrive as `estimate-refined`.
+  $effect(() => {
+    const { ready, mode, res, codec, options, stage } = store;
+    if (!ready || mode !== "resolution" || !res || !options || stage !== "idle") return;
+    const t = setTimeout(() => {
+      store.requestRefine(res, codec);
+      api.refine(res, codec).catch(() => {});
+    }, DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  });
+
+  // Total and blurry status for a custom target (debounced).
+  $effect(() => {
+    const key = filesKey;
+    const codec = store.codec;
+    const mb = store.effectiveTargetMb;
+    if (store.mode !== "target" || store.targetMb !== "custom" || !key) return;
+    if (mb === null) {
+      store.customTarget = null;
+      return;
+    }
+    let stale = false;
+    const t = setTimeout(() => {
+      api
+        .targetOption(mb, codec)
+        .then((o) => {
+          if (!stale) store.customTarget = o;
+        })
+        .catch(() => {
+          if (!stale) store.customTarget = null;
+        });
+    }, DEBOUNCE_MS);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  });
+
+  async function addPaths(paths: string[]) {
+    if (!paths.length) return;
+    adding = true;
+    store.exportError = "";
+    try {
+      const r = await api.addPaths(paths);
+      store.addFiles(r.added, r.rejected);
+    } catch (e) {
+      store.addFiles([], [{ name: "Couldn't add files", reason: String(e) }]);
+    } finally {
+      adding = false;
+    }
+  }
+
+  async function chooseFiles() {
+    const sel = await open({ multiple: true, filters: [{ name: "Videos", extensions: VIDEO_EXTS }] });
+    if (!sel) return;
+    await addPaths(Array.isArray(sel) ? sel : [sel]);
+  }
+
+  async function removeFile(id: string) {
+    await api.removeFile(id).catch(() => {});
+    store.removeFile(id);
+  }
+
+  function setMode(m: Mode) {
+    store.setMode(m).catch(() => {});
+  }
+
+  function setCodec(c: Codec) {
+    store.setCodec(c).catch(() => {});
+  }
+
+  function setBackground(on: boolean) {
+    store.background = on;
+    api.setBackground(on).catch(() => {});
+  }
+
+  async function doExport() {
+    const c = choice;
+    if (!c || !store.claimStart()) return;
+    try {
+      await runExport(c);
+    } finally {
+      store.releaseStart();
+    }
+  }
+
+  async function runExport(c: Choice) {
+    store.exportError = "";
+    store.notice = "";
+    let dest: Dest;
+    try {
+      if (exportTarget(store.files.length) === "file") {
+        const name = await api.suggestedName(c, store.codec);
+        const path = await save({ defaultPath: name, filters: [{ name: "MP4 video", extensions: ["mp4"] }] });
+        if (!path) return;
+        dest = { file: path };
+        store.dest = path;
+      } else {
+        const dir = await open({ directory: true });
+        if (!dir || Array.isArray(dir)) return;
+        dest = { folder: dir };
+        store.dest = dir;
+      }
+    } catch (e) {
+      store.exportError = String(e);
+      return;
+    }
+    store.startExport();
+    try {
+      await api.export(c, store.codec, dest, store.background);
+    } catch (e) {
+      store.exportFailed(String(e));
+    }
+  }
+
+  function cancel() {
+    api.cancelExport().catch(() => {});
+  }
+
+  async function reveal() {
+    const path = store.revealPath;
+    if (!path) return;
+    try {
+      await revealItemInDir(path);
+    } catch (e) {
+      store.exportError = String(e);
+    }
+  }
+
+  async function startOver() {
+    await api.clearFiles().catch(() => {});
+    store.clear();
   }
 </script>
 
-<main class="container">
-  <h1>Welcome to Tauri + Svelte</h1>
+<main class={{ busy: store.phase === "exporting" }}>
+  <header data-tauri-drag-region>Squeeze</header>
 
-  <div class="row">
-    <a href="https://vite.dev" target="_blank">
-      <img src="/vite.svg" class="logo vite" alt="Vite Logo" />
-    </a>
-    <a href="https://tauri.app" target="_blank">
-      <img src="/tauri.svg" class="logo tauri" alt="Tauri Logo" />
-    </a>
-    <a href="https://svelte.dev" target="_blank">
-      <img src="/svelte.svg" class="logo svelte-kit" alt="SvelteKit Logo" />
-    </a>
-  </div>
-  <p>Click on the Tauri, Vite, and SvelteKit logos to learn more.</p>
+  {#snippet notes()}
+    {#if store.initError}
+      <p class="note bad glass" role="alert">{store.initError}</p>
+    {/if}
+    {#each store.rejected as r, i (i)}
+      <p class="note warn glass rejected" in:rise>
+        <span>{r.name} — {r.reason}</span>
+        <button type="button" class="dismiss" aria-label="Dismiss" onclick={() => store.dismissRejected(i)}>
+          <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2.5 2.5l7 7m0-7l-7 7" /></svg>
+        </button>
+      </p>
+    {/each}
+  {/snippet}
 
-  <form class="row" onsubmit={greet}>
-    <input id="greet-input" placeholder="Enter a name..." bind:value={name} />
-    <button type="submit">Greet</button>
-  </form>
-  <p>{greetMsg}</p>
+  {#if store.phase === "drop"}
+    {@render notes()}
+    <section class="drop" in:rise>
+      <DropZone {dragOver} onchoose={chooseFiles} />
+      {#if adding}<p class="reading">Reading videos…</p>{/if}
+    </section>
+  {:else}
+    <!-- Everything above the controls scrolls as one region once the window is short, so the
+         settings and the Export row always stay on screen (min window height 420). -->
+    <div class="scroll">
+      {@render notes()}
+      <section class="files glass" in:rise>
+        {#each store.files as f (f.id)}
+          <FileRow
+            file={f}
+            progress={store.phase === "configure" ? null : (store.items[f.id] ?? null)}
+            onremove={store.phase === "configure" ? () => removeFile(f.id) : null}
+          />
+        {/each}
+      </section>
+
+      {#if store.phase === "configure"}
+        <DropZone compact {dragOver} onchoose={chooseFiles} />
+        {#if store.notice}<p class="notice num">{store.notice}</p>{/if}
+      {/if}
+    </div>
+
+    {#if store.phase === "done"}
+      <section class="done" in:rise>
+        <p class="summary num">{store.doneText}</p>
+        {#if store.exportError}<p class="note bad glass">{store.exportError}</p>{/if}
+        <div class="row">
+          <button type="button" class="pill glass" onclick={reveal} disabled={!store.revealPath}>Reveal</button>
+          <button type="button" class="pill primary" onclick={startOver}>Start over</button>
+        </div>
+      </section>
+    {:else}
+      <section class="controls" in:rise={{ delay: 40 }}>
+        <div class="settings">
+          <ModeSwitch mode={store.mode} onchange={setMode} disabled={store.phase === "exporting"} />
+          <PresetSelect {store} disabled={store.phase === "exporting"} />
+          <CodecToggle codec={store.codec} onchange={setCodec} disabled={store.phase === "exporting"} />
+        </div>
+        <ExportBar
+          phase={store.phase}
+          background={store.background}
+          error={store.exportError}
+          overall={store.overallFraction}
+          {canExport}
+          onbackground={setBackground}
+          onexport={doExport}
+          oncancel={cancel}
+        />
+      </section>
+    {/if}
+  {/if}
 </main>
 
 <style>
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
-}
-
-.logo.svelte-kit:hover {
-  filter: drop-shadow(0 0 2em #ff3e00);
-}
-
-:root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
-}
-
-.container {
-  margin: 0;
-  padding-top: 10vh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  text-align: center;
-}
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
-}
-
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
-}
-
-.row {
-  display: flex;
-  justify-content: center;
-}
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
-}
-
-button {
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: #396cd8;
-}
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
-}
-
-input,
-button {
-  outline: none;
-}
-
-#greet-input {
-  margin-right: 5px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
+  main {
+    box-sizing: border-box;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 0 16px 16px;
   }
-
-  a:hover {
-    color: #24c8db;
+  header {
+    flex: none;
+    height: 30px;
+    margin: 0 -16px -4px;
+    line-height: 30px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--sec);
   }
-
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
+  .drop {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
-  button:active {
-    background-color: #0f0f0f69;
+  .reading {
+    margin: 0;
+    font-size: 12px;
+    color: var(--sec);
+    text-align: center;
   }
-}
-
+  .scroll {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    /* Room for capsule shadows and the drop zone's 1.02 breathe inside the clip. */
+    margin: -6px -8px;
+    padding: 6px 8px;
+  }
+  .scroll > :global(*) {
+    flex: none;
+  }
+  .files {
+    flex: 1 1 auto;
+    min-height: 64px;
+    overflow-y: auto;
+    border-radius: 18px;
+    padding: 2px 6px 2px 12px;
+    overscroll-behavior: contain;
+  }
+  .controls {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .settings {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: opacity var(--dur) ease;
+  }
+  .busy .settings {
+    opacity: 0.55;
+  }
+  .done {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding-top: 4px;
+  }
+  .summary {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    text-align: center;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+  .notice {
+    margin: 0;
+    font-size: 12px;
+    color: var(--sec);
+    text-align: center;
+  }
+  .rejected {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex: none;
+  }
+  .rejected span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dismiss {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--sec);
+    cursor: pointer;
+  }
+  .dismiss:hover {
+    background: var(--cap-sunk);
+  }
+  .dismiss path {
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    fill: none;
+  }
 </style>

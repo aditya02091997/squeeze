@@ -1,0 +1,355 @@
+/* Squeeze: one pane of glass. The native window material (vibrancy / Mica) shows through a
+   transparent body; a tint layer on top guarantees WCAG AA for every text token even over a pure
+   black or pure white backdrop (numbers in the Task 6 report). Text that is colored (warnings,
+   errors, success) only ever sits on a capsule surface (--cap), never on the bare tint. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces */
+  --tint: rgba(255, 255, 255, 0.74);
+  --tint-sheen: rgba(255, 255, 255, 0.82);
+  --cap: rgba(255, 255, 255, 0.55);
+  --cap-hover: rgba(255, 255, 255, 0.72);
+  --cap-sunk: rgba(0, 0, 0, 0.045);
+  --pop: rgba(255, 255, 255, 0.72);
+  --hl: rgba(255, 255, 255, 0.95);
+  --edge: rgba(0, 0, 0, 0.07);
+  --shadow-near: rgba(0, 0, 0, 0.08);
+  --shadow-far: rgba(0, 0, 0, 0.12);
+  --rule: rgba(0, 0, 0, 0.08);
+  --track: rgba(0, 0, 0, 0.2);
+
+  /* Text (AA on tint and on tint + capsule, worst-case backdrops) */
+  --text: #1d1d1f;
+  --sec: #424247;
+  --warn: #8a3a00;
+  --bad: #b3001b;
+  --ok: #1a6b2e;
+
+  /* Accent: the system accent where the webview exposes it, else a neutral blue.
+     --accent is for glows, borders and fills that carry no text. Anything that must meet a
+     contrast ratio uses a lightness-clamped derivative instead (see the @supports blocks):
+     --accent-fill / --accent-fill-hover under white text, --focus-ring for focus indicators,
+     --accent-mark for text-free state fills (progress value, switch on) that need 3:1 against
+     the track and tint around them. */
+  --accent: #0a64d8;
+  --accent-fill: #005ec7;
+  --accent-fill-hover: #004ea8;
+  --focus-ring: #005ec7;
+  --accent-mark: #004ea8;
+  --accent-glow: rgba(10, 100, 216, 0.38);
+  --on-accent: #ffffff;
+
+  /* Motion: a damped spring (ζ≈0.72, ~4% overshoot). The cubic is the fallback. */
+  --spring: cubic-bezier(0.25, 1.1, 0.4, 1);
+  --dur: 300ms;
+
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+
+  font-family: var(--font);
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tint: rgba(28, 28, 30, 0.84);
+    --tint-sheen: rgba(34, 34, 38, 0.87);
+    --cap: rgba(44, 44, 46, 0.5);
+    --cap-hover: rgba(58, 58, 60, 0.6);
+    --cap-sunk: rgba(0, 0, 0, 0.22);
+    --pop: rgba(52, 52, 56, 0.74);
+    --hl: rgba(255, 255, 255, 0.11);
+    --edge: rgba(255, 255, 255, 0.05);
+    --shadow-near: rgba(0, 0, 0, 0.3);
+    --shadow-far: rgba(0, 0, 0, 0.4);
+    --rule: rgba(255, 255, 255, 0.08);
+    --track: rgba(255, 255, 255, 0.22);
+
+    --text: #f5f5f7;
+    --sec: #aeaeb4;
+    --warn: #ffb340;
+    --bad: #ff8a80;
+    --ok: #4cd964;
+
+    --accent: #3d8bff;
+    --accent-fill: #0060bf;
+    --accent-fill-hover: #0050a1;
+    --focus-ring: #5aa8ff;
+    --accent-mark: #5aa8ff;
+    --accent-glow: rgba(61, 139, 255, 0.45);
+  }
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring: linear(0, 0.031, 0.109, 0.215, 0.333, 0.452, 0.566, 0.669, 0.758, 0.833, 0.894, 0.942, 0.978, 1.004,
+        1.021, 1.032, 1.037, 1.038, 1.037, 1.034, 1.03, 1.026, 1.021, 1.017, 1);
+  }
+}
+
+/* System accent. Later blocks win, so WebKit's own keyword beats the standard one.
+   Fills under white text are pinned to OKLCH lightness 0.50 (hover 0.44), keeping the accent's
+   hue and chroma: white text then measures >= 5.1:1 for every macOS accent (blue, purple, pink,
+   red, orange, yellow, green, graphite), even if the browser clips out-of-gamut channels.
+   Focus rings use L 0.50 on light surfaces and L 0.80 on dark ones (>= 4.2:1 against them).
+   State marks (progress, switch) use L 0.44 light / L 0.80 dark: >= 3.1:1 against the track and
+   tint for every accent over a black or white backdrop (numbers in the final fix report). */
+@supports (color: AccentColor) {
+  :root {
+    --accent: AccentColor;
+  }
+}
+@supports (color: color-mix(in srgb, AccentColor 42%, transparent)) {
+  :root {
+    --accent-glow: color-mix(in srgb, AccentColor 42%, transparent);
+  }
+}
+@supports (color: oklch(from AccentColor 0.5 c h)) {
+  :root {
+    --accent-fill: oklch(from AccentColor 0.5 c h);
+    --accent-fill-hover: oklch(from AccentColor 0.44 c h);
+    --focus-ring: oklch(from AccentColor 0.5 c h);
+    --accent-mark: oklch(from AccentColor 0.44 c h);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --focus-ring: oklch(from AccentColor 0.8 c h);
+      --accent-mark: oklch(from AccentColor 0.8 c h);
+    }
+  }
+}
+@supports (color: -apple-system-control-accent) {
+  :root {
+    --accent: -apple-system-control-accent;
+  }
+}
+@supports (color: color-mix(in srgb, -apple-system-control-accent 42%, transparent)) {
+  :root {
+    --accent-glow: color-mix(in srgb, -apple-system-control-accent 42%, transparent);
+  }
+}
+@supports (color: oklch(from -apple-system-control-accent 0.5 c h)) {
+  :root {
+    --accent-fill: oklch(from -apple-system-control-accent 0.5 c h);
+    --accent-fill-hover: oklch(from -apple-system-control-accent 0.44 c h);
+    --focus-ring: oklch(from -apple-system-control-accent 0.5 c h);
+    --accent-mark: oklch(from -apple-system-control-accent 0.44 c h);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --focus-ring: oklch(from -apple-system-control-accent 0.8 c h);
+      --accent-mark: oklch(from -apple-system-control-accent 0.8 c h);
+    }
+  }
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+/* The tint layer: never lighter (light) / darker (dark) than --tint, with a faint top sheen. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(180deg, var(--tint-sheen) 0%, var(--tint) 38%, var(--tint) 100%);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--accent-glow);
+}
+
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Glass capsule: translucent fill, 1 px inner highlight on the top edge, soft float shadow. */
+.glass {
+  background: var(--cap);
+  box-shadow:
+    inset 0 1px 0 var(--hl),
+    0 0 0 0.5px var(--edge),
+    0 1px 2px var(--shadow-near),
+    0 6px 18px -8px var(--shadow-far);
+}
+
+/* Pill buttons */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 96px;
+  height: 32px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    transform var(--dur) var(--spring),
+    background-color 160ms ease,
+    opacity 160ms ease;
+}
+.pill:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.pill:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+.pill.glass:hover:not(:disabled) {
+  background: var(--cap-hover);
+}
+.pill.primary {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 1px 2px var(--shadow-near),
+    0 6px 16px -6px var(--accent-glow);
+}
+.pill.primary:hover:not(:disabled) {
+  background: var(--accent-fill-hover);
+}
+
+/* Colored one-line messages live on a capsule so their contrast holds on any wallpaper. */
+.note {
+  margin: 0;
+  padding: 7px 12px;
+  border-radius: 12px;
+  font-size: 12px;
+}
+.note.warn {
+  color: var(--warn);
+}
+.note.bad {
+  color: var(--bad);
+}
+
+/* Thin capsule progress bars */
+progress {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border: none;
+  border-radius: 999px;
+  background: var(--cap-sunk);
+  overflow: hidden;
+}
+progress::-webkit-progress-bar {
+  background: var(--cap-sunk);
+  border-radius: 999px;
+}
+progress::-webkit-progress-value {
+  background: var(--accent-mark);
+  border-radius: 999px;
+  transition: width 240ms ease-out;
+}
+progress::-moz-progress-bar {
+  background: var(--accent-mark);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--rule);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* Segmented capsule (Mode, Codec): a sliding glass thumb on a sunken track. */
+.seg {
+  position: relative;
+  display: flex;
+  height: 32px;
+  padding: 3px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: var(--cap-sunk);
+  box-shadow: inset 0 0.5px 1px var(--shadow-near);
+}
+.seg-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 999px;
+  background: var(--cap-hover);
+  box-shadow:
+    inset 0 1px 0 var(--hl),
+    0 0 0 0.5px var(--edge),
+    0 1px 3px var(--shadow-near),
+    0 4px 10px -4px var(--shadow-far);
+  transition: transform var(--dur) var(--spring);
+  pointer-events: none;
+}
+.seg button {
+  position: relative;
+  flex: 1;
+  border: none;
+  background: transparent;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--sec);
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+.seg button[aria-checked="true"] {
+  color: var(--text);
+  font-weight: 600;
+}
+.seg button:disabled {
+  cursor: default;
+}
