@@ -607,7 +607,11 @@ mod tests {
     fn disk_space_error_text() {
         assert_eq!(
             disk_space_error(2_100_000_000, Some(58_000_000)).as_deref(),
-            Some("Not enough free space: needs ~2.1 GB, 58 MB free")
+            Some(if cfg!(windows) {
+                "Not enough free space: needs ~2.0 GB, 55 MB free"
+            } else {
+                "Not enough free space: needs ~2.1 GB, 58 MB free"
+            })
         );
         assert_eq!(disk_space_error(10, Some(10)), None);
         assert_eq!(disk_space_error(10, None), None);
@@ -616,7 +620,8 @@ mod tests {
     #[test]
     fn notification_body_rules() {
         let mut s = QueueSummary { done: 1, in_bytes: 690_000_000, out_bytes: 19_000_000, ..Default::default() };
-        assert_eq!(notification_body(&s).as_deref(), Some("1 video · 690 MB → 19 MB"));
+        let expected = if cfg!(windows) { "1 video · 658 MB → 18 MB" } else { "1 video · 690 MB → 19 MB" };
+        assert_eq!(notification_body(&s).as_deref(), Some(expected));
         s.cancelled = true;
         assert_eq!(notification_body(&s), None);
         let s = QueueSummary { failed: vec![("1".into(), "Invalid data".into())], ..Default::default() };

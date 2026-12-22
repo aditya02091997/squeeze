@@ -26,7 +26,12 @@ export interface ItemProgress {
   /** The path actually written (done items only). */
   output?: string;
   reason?: string;
+  /** The first encode came out bigger than the source and a smaller one is running. */
+  redo?: boolean;
 }
+
+/** An estimate this close to the source's size may not come out smaller (estimates run ±20%). */
+const MAY_NOT_SHRINK = 0.8;
 
 export const DEFAULT_TARGET_MB = 20;
 
@@ -177,6 +182,12 @@ export class AppStore {
   }
 
   /** Total for a resolution: refined for the current codec if known, else the instant estimate. */
+  /** True when an estimate of `bytes` for the current files is close enough to their size to not shrink. */
+  mayNotShrink(bytes: number): boolean {
+    const src = this.files.reduce((n, f) => n + f.sizeBytes, 0);
+    return src > 0 && bytes >= MAY_NOT_SHRINK * src;
+  }
+
   resTotal(res: Res): { bytes: number; refined: boolean } {
     const r = this.refined[`${res}|${this.codec}`];
     if (r !== undefined) return { bytes: r, refined: true };
@@ -214,7 +225,10 @@ export class AppStore {
     switch (e.kind) {
       case "progress":
         // May go backwards after a hardware→software retry: show whatever is latest.
-        next = { status: "running", fraction: e.fraction, etaS: e.etaS };
+        next = { status: "running", fraction: e.fraction, etaS: e.etaS, redo: prev.redo };
+        break;
+      case "redoing":
+        next = { status: "running", fraction: 0, etaS: null, redo: true };
         break;
       case "done":
         next = { status: "done", fraction: 1, etaS: null, bytes: e.bytes, output: e.output };

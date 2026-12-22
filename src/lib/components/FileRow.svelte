@@ -28,7 +28,12 @@
           <span class="muted">Waiting</span>
         {:else if progress.status === "running"}
           <progress max="1" value={progress.fraction}></progress>
-          <span class="muted">{progress.etaS !== null ? formatEta(progress.etaS) : `${Math.round(progress.fraction * 100)}%`}</span>
+          <span
+            class="muted"
+            title={progress.redo ? "The first try came out bigger than the original, so Squeeze is redoing it at the original's size." : undefined}
+          >
+            {progress.redo ? "Redoing smaller · " : ""}{progress.etaS !== null ? formatEta(progress.etaS) : `${Math.round(progress.fraction * 100)}%`}
+          </span>
         {:else if progress.status === "done"}
           <span class="ok">Done · {formatBytes(progress.bytes ?? 0)}</span>
         {:else if progress.status === "failed"}

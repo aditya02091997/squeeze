@@ -25,6 +25,8 @@ pub struct QueueItem {
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ItemEvent {
     Progress { id: String, fraction: f64, eta_s: Option<f64> },
+    /// The first encode came out bigger than the source; a second, smaller one starts.
+    Redoing { id: String },
     /// `output` is the path actually written (after collision renaming).
     Done { id: String, bytes: u64, output: String },
     Failed { id: String, reason: String },
@@ -108,9 +110,11 @@ fn len(p: &Path) -> u64 {
 /// A finished fixed-quality export bigger than its source is redone at the
 /// source's size. The first encode is set aside until the redo finishes, and the
 /// smaller of the two is kept; a failed redo keeps the first, a cancel keeps neither.
+/// `announce` is called once the redo is about to start.
 fn redo_if_bigger(
     item: &QueueItem,
     run: &impl Fn(&QueueItem) -> Result<(), EncodeError>,
+    announce: impl Fn(),
 ) -> Result<(), EncodeError> {
     let out = &item.job.output;
     let first_bytes = len(out);
@@ -120,12 +124,16 @@ fn redo_if_bigger(
     if std::fs::rename(out, &aside).is_err() {
         return Ok(());
     }
+    // Dot-files are hidden on macOS but not on Windows.
+    set_hidden(&aside, true);
+    announce();
     let mut redo = item.clone();
     redo.job.rate = rate;
     let keep_first = |remove_out: bool| {
         if remove_out {
             let _ = std::fs::remove_file(out);
         }
+        set_hidden(&aside, false);
         std::fs::rename(&aside, out).map_err(|e| EncodeError::Failed(e.to_string()))
     };
     match run(&redo) {
@@ -199,7 +207,7 @@ pub fn run_queue(
                 };
                 let mut result = run(&item);
                 if result.is_ok() && !control.is_cancelled() {
-                    result = redo_if_bigger(&item, &run);
+                    result = redo_if_bigger(&item, &run, || on_event(ItemEvent::Redoing { id: item.id.clone() }));
                 }
 
                 let event = match result {
@@ -231,11 +239,45 @@ pub fn run_queue(
     summary
 }
 
+/// Sets or clears the Windows hidden attribute; does nothing elsewhere.
+#[cfg(windows)]
+fn set_hidden(p: &Path, hidden: bool) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, INVALID_FILE_ATTRIBUTES,
+    };
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let attrs = GetFileAttributesW(wide.as_ptr());
+        if attrs == INVALID_FILE_ATTRIBUTES {
+            return;
+        }
+        let attrs = if hidden { attrs | FILE_ATTRIBUTE_HIDDEN } else { attrs & !FILE_ATTRIBUTE_HIDDEN };
+        SetFileAttributesW(wide.as_ptr(), attrs);
+    }
+}
+
+#[cfg(not(windows))]
+fn set_hidden(_: &Path, _: bool) {}
+
+#[cfg(all(windows, test))]
+fn is_hidden(p: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::metadata(p).map(|m| m.file_attributes() & 0x2 != 0).unwrap_or(false)
+}
+
+/// Sizes in the platform's units: binary on Windows (as Explorer shows them), decimal elsewhere.
 pub fn fmt_bytes(b: u64) -> String {
+    fmt_bytes_in(b, cfg!(windows))
+}
+
+/// "19 MB", "2.1 GB". `binary`: 1 MB = 1024² bytes (Windows Explorer); else 1 MB = 10⁶ bytes.
+pub fn fmt_bytes_in(b: u64, binary: bool) -> String {
     // Round to each unit's display precision before choosing it, so 999.6 MB reads
     // "1.0 GB" rather than "1000 MB", and 0.99995 MB reads "1 MB" rather than "1.0 MB".
-    let mb = b as f64 / 1e6;
-    let gb_shown = (mb / 100.0).round() / 10.0;
+    let (mb_size, per_gb) = if binary { (1_048_576.0, 1024.0) } else { (1e6, 1000.0) };
+    let mb = b as f64 / mb_size;
+    let gb_shown = (mb / (per_gb / 10.0)).round() / 10.0;
     if gb_shown >= 1.0 {
         format!("{gb_shown:.1} GB")
     } else if (mb * 10.0).round() / 10.0 >= 1.0 {
@@ -248,6 +290,11 @@ pub fn fmt_bytes(b: u64) -> String {
 /// The done notification body, e.g. "3 videos · 2.1 GB → 58 MB · 1 failed".
 /// When nothing finished and something failed: "Export failed · 2 videos failed".
 pub fn summary_text(s: &QueueSummary) -> String {
+    summary_text_in(s, cfg!(windows))
+}
+
+pub fn summary_text_in(s: &QueueSummary, binary: bool) -> String {
+    let fmt_bytes = |b| fmt_bytes_in(b, binary);
     if s.done == 0 && !s.failed.is_empty() {
         let n = s.failed.len();
         return format!("Export failed · {n} {} failed", if n == 1 { "video" } else { "videos" });
@@ -276,6 +323,7 @@ mod tests {
 
     #[test]
     fn summary_text_formats_sizes() {
+        let summary_text = |s: &QueueSummary| summary_text_in(s, false);
         assert_eq!(summary_text(&summary(3, 2_100_000_000, 58_000_000, 0)), "3 videos · 2.1 GB → 58 MB");
         assert_eq!(summary_text(&summary(1, 690_000_000, 19_000_000, 0)), "1 video · 690 MB → 19 MB");
         assert_eq!(
@@ -289,6 +337,7 @@ mod tests {
 
     #[test]
     fn summary_text_when_every_video_failed() {
+        let summary_text = |s: &QueueSummary| summary_text_in(s, false);
         assert_eq!(summary_text(&summary(0, 0, 0, 2)), "Export failed · 2 videos failed");
         assert_eq!(summary_text(&summary(0, 0, 0, 1)), "Export failed · 1 video failed");
     }
@@ -308,5 +357,39 @@ mod tests {
         let s = serde_json::to_value(summary(1, 2, 3, 0)).unwrap();
         assert_eq!(s["inBytes"], 2);
         assert_eq!(s["outBytes"], 3);
+    }
+
+    #[test]
+    fn binary_units_match_windows_explorer() {
+        // Explorer: 1 GB = 1024^3 bytes, 1 MB = 1024^2 bytes, still labelled GB and MB.
+        assert_eq!(fmt_bytes_in(6_831_000_000, true), "6.4 GB");
+        assert_eq!(fmt_bytes_in(7_194_000_000, true), "6.7 GB");
+        assert_eq!(fmt_bytes_in(20_000_000, true), "19 MB");
+        assert_eq!(fmt_bytes_in(900_000, true), "0.9 MB");
+        // Unit seam: 1023.96 MiB rounds to 1024 MB, so it reads as GB.
+        assert_eq!(fmt_bytes_in(1_073_700_000, true), "1.0 GB");
+        assert_eq!(fmt_bytes_in(20_000_000, false), "20 MB");
+        assert_eq!(
+            summary_text_in(&summary(1, 7_194_000_000, 6_390_000_000, 0), true),
+            "1 video · 6.7 GB → 6.0 GB"
+        );
+    }
+
+    #[test]
+    fn redoing_event_serializes() {
+        let e = ItemEvent::Redoing { id: "a".into() };
+        assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"kind":"redoing","id":"a"}"#);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hidden_attribute_round_trips() {
+        let p = std::env::temp_dir().join(format!("squeeze-hidden-{}", std::process::id()));
+        std::fs::write(&p, b"x").unwrap();
+        set_hidden(&p, true);
+        assert!(is_hidden(&p));
+        set_hidden(&p, false);
+        assert!(!is_hidden(&p));
+        let _ = std::fs::remove_file(&p);
     }
 }

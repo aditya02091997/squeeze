@@ -73,7 +73,14 @@
     const t = store.selectedTarget;
     return t ? `≤ ${formatBytes(t.totalBytes)}` : "—";
   });
-  const readoutSub = $derived(`from ${formatBytes(sourceBytes)}` + (count > 1 ? ` · ${count} videos` : ""));
+  const shrinkWarning = $derived(
+    store.mode === "resolution" && store.res !== null && store.mayNotShrink(store.resTotal(store.res).bytes),
+  );
+  const readoutSub = $derived(
+    `from ${formatBytes(sourceBytes)}` +
+      (count > 1 ? ` · ${count} videos` : "") +
+      (shrinkWarning ? " · may not get smaller" : ""),
+  );
 
   function choose(v: Value) {
     if (store.mode === "resolution") store.res = v as Res;

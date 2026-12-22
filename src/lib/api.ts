@@ -52,6 +52,7 @@ export interface Options {
 }
 export type ItemEvent =
   | { kind: "progress"; id: string; fraction: number; etaS: number | null }
+  | { kind: "redoing"; id: string }
   | { kind: "done"; id: string; bytes: number; output: string }
   | { kind: "failed"; id: string; reason: string }
   | { kind: "cancelled"; id: string };

@@ -9,6 +9,13 @@ describe("formatBytes", () => {
   it("rounds up to 1 MB rather than 1.0 MB", () => expect(formatBytes(999_990)).toBe("1 MB"));
 });
 
+describe("formatBytes in Windows Explorer units", () => {
+  it("uses 1024³ bytes per GB", () => expect(formatBytes(6_831_000_000, true)).toBe("6.4 GB"));
+  it("uses 1024² bytes per MB", () => expect(formatBytes(20_000_000, true)).toBe("19 MB"));
+  it("rounds to GB at the seam", () => expect(formatBytes(1_073_700_000, true)).toBe("1.0 GB"));
+  it("explicit decimal stays decimal", () => expect(formatBytes(20_000_000, false)).toBe("20 MB"));
+});
+
 describe("durations", () => {
   it("formatEta", () => expect(formatEta(75)).toBe("1:15 left"));
   it("formatDuration floors seconds", () => expect(formatDuration(74.37)).toBe("1:14"));

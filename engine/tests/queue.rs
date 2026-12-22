@@ -254,6 +254,13 @@ fn quality_export_bigger_than_source_is_redone_at_source_size() {
     }).unwrap();
     assert!(bytes <= 100_000, "output {bytes} bytes is bigger than the 100_000-byte source");
     assert_eq!(s.out_bytes, bytes);
+    // The redo is announced, before its progress and before Done.
+    let ev = events.lock().unwrap();
+    let redo_at = ev.iter().position(|e| matches!(e, ItemEvent::Redoing { id } if id == "a"))
+        .expect("a Redoing event");
+    let done_at = ev.iter().position(|e| matches!(e, ItemEvent::Done { .. })).unwrap();
+    assert!(redo_at < done_at);
+    assert!(ev[redo_at..done_at].iter().any(|e| matches!(e, ItemEvent::Progress { .. })));
     // Only the final output is left behind.
     assert_eq!(outputs(&out), vec![out.join("a_240p.mp4")]);
 }

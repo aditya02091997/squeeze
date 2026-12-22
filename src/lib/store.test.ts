@@ -134,6 +134,30 @@ describe("AppStore", () => {
     expect(s.doneText).toBe("1 video");
   });
 
+  it("a redo is flagged and stays flagged through its progress", () => {
+    const s = new AppStore(memStorage());
+    s.addFiles([file("1")], []);
+    s.startExport();
+    s.applyItemEvent({ kind: "progress", id: "1", fraction: 1, etaS: 0 });
+    expect(s.items["1"].redo).toBeFalsy();
+    s.applyItemEvent({ kind: "redoing", id: "1" });
+    expect(s.items["1"]).toMatchObject({ status: "running", fraction: 0, etaS: null, redo: true });
+    s.applyItemEvent({ kind: "progress", id: "1", fraction: 0.4, etaS: 30 });
+    expect(s.items["1"]).toMatchObject({ fraction: 0.4, redo: true });
+    s.applyItemEvent({ kind: "done", id: "1", bytes: 5e6, output: "/o/1.mp4" });
+    expect(s.items["1"].status).toBe("done");
+  });
+
+  it("warns when an estimate is close to the source size", () => {
+    const s = new AppStore(memStorage());
+    s.addFiles([file("1")], []);
+    const src = s.files[0].sizeBytes;
+    expect(s.mayNotShrink(0.79 * src)).toBe(false);
+    expect(s.mayNotShrink(0.84 * src)).toBe(true);
+    expect(s.mayNotShrink(src)).toBe(true);
+    expect(s.mayNotShrink(0)).toBe(false);
+  });
+
   it("cancelled queue returns to configure", () => {
     const s = new AppStore(memStorage());
     s.addFiles([file("1")], []);

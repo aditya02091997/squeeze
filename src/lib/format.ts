@@ -1,10 +1,14 @@
-// Display helpers. Sizes are decimal (1 MB = 1,000,000 bytes), matching the engine's fmt_bytes.
+// Display helpers. Sizes follow the platform, matching the engine's fmt_bytes: on Windows
+// 1 MB = 1024² bytes (as File Explorer shows them), elsewhere 1 MB = 1,000,000 bytes (as Finder).
 
-/** "19 MB", "2.1 GB", "0.9 MB". */
-export function formatBytes(bytes: number): string {
-  const mb = bytes / 1e6;
+const WINDOWS = typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent);
+
+/** "19 MB", "2.1 GB", "0.9 MB". `binary` defaults to the platform's convention. */
+export function formatBytes(bytes: number, binary: boolean = WINDOWS): string {
+  const [mbSize, perGb] = binary ? [1_048_576, 1024] : [1e6, 1000];
+  const mb = bytes / mbSize;
   // Round to each unit's display precision before choosing it, so 999.6 MB reads "1.0 GB".
-  const gbShown = Math.round(mb / 100) / 10;
+  const gbShown = Math.round(mb / (perGb / 10)) / 10;
   if (gbShown >= 1) return `${gbShown.toFixed(1)} GB`;
   const tenth = mb.toFixed(1);
   if (Number(tenth) >= 1) return `${Math.round(mb)} MB`;
